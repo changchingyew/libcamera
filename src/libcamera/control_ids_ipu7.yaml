@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# Copyright (C) 2026, Intel Corporation
+#
+%YAML 1.1
+---
+# Intel IPU7 vendor controls.
+#
+# Controls for IPU7 ISP features that have no equivalent in the core or draft
+# control sets. Enum values follow the Android camera metadata numbering, which
+# the HAL static metadata uses.
+vendor: ipu7
+controls:
+  - EdgeMode:
+      type: int32_t
+      direction: inout
+      description: |
+        Edge enhancement mode (ANDROID_EDGE_MODE).
+      enum:
+        - name: "Off"
+          value: 0
+          description: No edge enhancement.
+        - name: "Fast"
+          value: 1
+          description: Fast edge enhancement.
+        - name: "HighQuality"
+          value: 2
+          description: High quality edge enhancement.
+        - name: "ZeroShutterLag"
+          value: 3
+          description: Edge enhancement suitable for ZSL.
+
+  - TonemapMode:
+      type: int32_t
+      direction: inout
+      description: |
+        Tonemap mode (ANDROID_TONEMAP_MODE).
+      enum:
+        - name: "ContrastCurve"
+          value: 0
+          description: Use the curves supplied in TonemapCurveRed/Green/Blue.
+        - name: "Fast"
+          value: 1
+          description: Fast tonemapping.
+        - name: "HighQuality"
+          value: 2
+          description: High quality tonemapping.
+        - name: "GammaValue"
+          value: 3
+          description: Gamma-value tonemapping.
+        - name: "PresetCurve"
+          value: 4
+          description: Preset-curve tonemapping.
+
+  - TonemapCurveRed:
+      type: float
+      direction: in
+      description: |
+        Red tonemap curve as (in, out) pairs (ANDROID_TONEMAP_CURVE_RED),
+        used when TonemapMode is ContrastCurve.
+      size: [n]
+
+  - TonemapCurveGreen:
+      type: float
+      direction: in
+      description: |
+        Green tonemap curve as (in, out) pairs (ANDROID_TONEMAP_CURVE_GREEN),
+        used when TonemapMode is ContrastCurve.
+      size: [n]
+
+  - TonemapCurveBlue:
+      type: float
+      direction: in
+      description: |
+        Blue tonemap curve as (in, out) pairs (ANDROID_TONEMAP_CURVE_BLUE),
+        used when TonemapMode is ContrastCurve.
+      size: [n]
+
+  - JpegApplicationSegmentLength:
+      type: uint16_t
+      direction: out
+      description: |
+        Length of each JPEG APP0..APP15 segment carried in
+        JpegApplicationSegmentContent. Reported for still capture requests.
+      size: [16]
+
+  - JpegApplicationSegmentContent:
+      type: uint8_t
+      direction: out
+      description: |
+        Concatenated content of the JPEG application segments (Intel
+        makernote) for still capture requests.
+      size: [n]
+...
