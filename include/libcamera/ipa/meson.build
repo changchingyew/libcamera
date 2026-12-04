@@ -64,6 +64,8 @@ libcamera_ipa_headers += custom_target('core_ipa_serializer_h',
 # Mapping from pipeline handler name to mojom file
 pipeline_ipa_mojom_mapping = {
     'ipu3': 'ipu3.mojom',
+    'ipu7': 'ipu7.mojom',
+    'ipu7:igpu': 'ipu7_igpu.mojom',
     'mali-c55': 'mali-c55.mojom',
     'rcar-gen4': 'rppx1.mojom',
     'rkisp1': 'rkisp1.mojom',
@@ -89,7 +91,7 @@ foreach pipeline, file : pipeline_ipa_mojom_mapping
         continue
     endif
 
-    if pipeline not in pipelines
+    if pipeline.split(':')[0] not in pipelines
         continue
     endif
 

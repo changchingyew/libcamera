@@ -67,6 +67,8 @@ includes = [
 ]
 
 libcamera_deps = []
+libcamera_args = []
+libcamera_sources = []
 
 libatomic = cc.find_library('atomic', required : false)
 libthreads = dependency('threads')
@@ -196,12 +198,14 @@ libcamera = shared_library('libcamera',
                                libcamera_ipa_headers,
                                libcamera_internal_headers,
                                libcamera_internal_sources,
+                               libcamera_sources,
                            ],
                            version : libcamera_version,
                            soversion : libcamera_soversion,
                            name_prefix : '',
                            install : true,
                            include_directories : includes,
+                           cpp_args : libcamera_args,
                            build_rpath : '/',
                            dependencies : libcamera_deps)
 
