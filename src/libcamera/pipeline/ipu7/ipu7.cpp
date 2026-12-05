@@ -395,6 +395,19 @@ void IPU7CameraData::start(const ControlList* controls) {
         mLastColourGains.reset();
         mLastColourCorrectionMatrix.reset();
     }
+
+    /*
+     * Without FrameDurationLimits the HAL AE picks frame durations from its
+     * own 10-60 fps default range, which can be shorter than the sensor mode
+     * allows. Apply the default frame duration until the application sets
+     * the limits, as the HAL clients do with their frame rate.
+     */
+    auto fdl = controlInfo_.find(&controls::FrameDurationLimits);
+    if (fdl != controlInfo_.end()) {
+        const int64_t def = fdl->second.def().get<int64_t>();
+        mActiveControls.set(controls::FrameDurationLimits, { def, def });
+    }
+
     if (controls) updateActiveControls(*controls);
 
     bindListeners();
