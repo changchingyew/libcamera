@@ -35,6 +35,7 @@
 
 #include "libcamera/internal/camera.h"
 #include "libcamera/internal/device_enumerator.h"
+#include "libcamera/internal/dma_buf_allocator.h"
 #include "libcamera/internal/media_device.h"
 #include "libcamera/internal/pipeline_handler.h"
 #include "libcamera/internal/request.h"
@@ -290,6 +291,8 @@ class PipelineHandlerIPU7 : public PipelineHandler {
  private:
     // hal setup done and cameras registered
     bool mHalInitialized;
+    // Backs exportFrameBuffers(); the HAL imports the buffers as dma-bufs
+    DmaBufAllocator mDmaBufAllocator;
 };
 
 IPU7CameraData::IPU7CameraData(PipelineHandler* pipe, int32_t cameraId)
@@ -1489,7 +1492,9 @@ CameraConfiguration::Status IPU7CameraConfiguration::validate() {
 
 PipelineHandlerIPU7::PipelineHandlerIPU7(CameraManager* manager)
     : PipelineHandler(manager),
-      mHalInitialized(false) {
+      mHalInitialized(false),
+      mDmaBufAllocator(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
+                       DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf) {
     LOG(IPU7, Info) << __FUNCTION__ << " Construct " << this;
 }
 
@@ -1588,11 +1593,25 @@ int PipelineHandlerIPU7::configure(Camera* camera, CameraConfiguration* c) {
 
 int PipelineHandlerIPU7::exportFrameBuffers(Camera* camera, Stream* stream,
                                             std::vector<std::unique_ptr<FrameBuffer>> *buffers) {
-    LOG(IPU7, Info) << "exportFrameBuffers()";
     UNUSED(camera);
-    UNUSED(stream);
-    UNUSED(buffers);
-    return 0;
+
+    if (!mDmaBufAllocator.isValid()) {
+        LOG(IPU7, Error) << "No dma-buf provider to export frame buffers";
+        return -ENODEV;
+    }
+
+    /*
+     * The HAL takes one dma-buf per frame with the planes laid out back to
+     * back, as allocated by DmaBufAllocator.
+     */
+    const StreamConfiguration& cfg = stream->configuration();
+    const PixelFormatInfo& info = PixelFormatInfo::info(cfg.pixelFormat);
+    std::vector<unsigned int> planeSizes;
+    for (unsigned int i = 0; i < info.numPlanes(); i++)
+        planeSizes.push_back(info.planeSize(cfg.size.height, i, cfg.stride));
+
+    LOG(IPU7, Debug) << "Exporting " << cfg.bufferCount << " buffers for " << cfg.toString();
+    return mDmaBufAllocator.exportBuffers(cfg.bufferCount, planeSizes, buffers);
 }
 
 int PipelineHandlerIPU7::start(Camera* camera, const ControlList* controls) {
