@@ -1,0 +1,3 @@
+[submodule "src/libcamera/pipeline/ipu7/ipu7-camera-hal"]
+	path = src/libcamera/pipeline/ipu7/ipu7-camera-hal
+	url = https://github.com/intel/ipu7-camera-hal.git
