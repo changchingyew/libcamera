@@ -18,6 +18,7 @@
 
 #include "memory"
 #include <map>
+#include <span>
 
 #include "IntelCCA.h"
 #include "IPCCca.h"
@@ -39,7 +40,7 @@ class CcaWorker : public IAlgoWorker {
     CcaWorker(int cameraId, int tuningMode, IIPAServerCallback* callback);
     virtual ~CcaWorker();
 
-    int sendRequest(uint32_t cmd, const Span<uint8_t>& mem);
+    int sendRequest(uint32_t cmd, const std::span<uint8_t>& mem);
     void handleEvent(const cmd_event& event) override;
 
  private:

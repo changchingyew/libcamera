@@ -26,6 +26,7 @@ namespace ipa::igpu {
  */
 class IGPUIPACallback {
  public:
+    virtual ~IGPUIPACallback() = default;
     virtual void returnRequestReady(int cameraId, int tuningMode, int ret) = 0;
 };
 }

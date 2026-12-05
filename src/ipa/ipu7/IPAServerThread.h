@@ -17,6 +17,7 @@
 #pragma once
 
 #include <map>
+#include <span>
 #include <queue>
 #include <string>
 #include <memory>
@@ -45,7 +46,7 @@ class IPAServerThread : public Thread {
     IPAServerThread(IAlgoWorker* worker, const char* name);
     ~IPAServerThread();
 
-    void sendRequest(uint32_t cmd, const Span<uint8_t>& mem);
+    void sendRequest(uint32_t cmd, const std::span<uint8_t>& mem);
 
     enum State {
         Stopped,
