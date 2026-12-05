@@ -1714,8 +1714,40 @@ bool PipelineHandlerIPU7::match(DeviceEnumerator* enumerator) {
 
 int PipelineHandlerIPU7::registerCameras() {
     int numCameras = PlatformData::numberOfCameras();
+    int registered = 0;
 
     for (int cameraId = 0; cameraId < numCameras; cameraId++) {
+        /*
+         * Generic profiles (e.g. sensors/acpi.json) add HAL cameras for
+         * sensors that may not be present: skip those without a sensor
+         * subdevice.
+         */
+        std::string sensorDev;
+        if (PlatformData::getDevNameByType(cameraId, VIDEO_PIXEL_ARRAY, sensorDev) !=
+            icamera::OK) {
+            LOG(IPU7, Debug) << "Skipping HAL camera " << cameraId << " ("
+                             << PlatformData::getSensorName(cameraId) << "): sensor not found";
+            continue;
+        }
+
+        /* Only NV12 and SGRBG10 streams are supported, see generateConfiguration() */
+        auto staticMetadata = PlatformData::getStaticMetadata(cameraId);
+        bool hasStream = false;
+        if (staticMetadata) {
+            for (const auto& cfg : staticMetadata->mConfigsArray) {
+                if (cfg.format == V4L2_PIX_FMT_NV12 || cfg.format == V4L2_PIX_FMT_SGRBG10) {
+                    hasStream = true;
+                    break;
+                }
+            }
+        }
+        if (!hasStream) {
+            LOG(IPU7, Debug) << "Skipping HAL camera " << cameraId << " ("
+                             << PlatformData::getSensorName(cameraId)
+                             << "): no supported stream configuration";
+            continue;
+        }
+
         const std::string cameraName = std::string("camera") + std::to_string(cameraId);
         std::unique_ptr<IPU7CameraData> data = std::make_unique<IPU7CameraData>(this, cameraId);
         data->initializeCapabilities();
@@ -1733,8 +1765,9 @@ int PipelineHandlerIPU7::registerCameras() {
 
         registerCamera(std::move(camera));
         LOG(IPU7, Info) << "Registered Camera[" << cameraId << "] \"" << cameraName << "\"";
+        registered++;
     }
-    return numCameras ? 0 : -ENODEV;
+    return registered ? 0 : -ENODEV;
 }
 
 bool PipelineHandlerIPU7::acquireDevice(Camera *camera) {
