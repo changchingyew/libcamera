@@ -36,6 +36,7 @@
 #include "libcamera/internal/camera.h"
 #include "libcamera/internal/device_enumerator.h"
 #include "libcamera/internal/dma_buf_allocator.h"
+#include "libcamera/internal/framebuffer.h"
 #include "libcamera/internal/media_device.h"
 #include "libcamera/internal/pipeline_handler.h"
 #include "libcamera/internal/request.h"
@@ -578,6 +579,16 @@ void IPU7CameraData::bufferReady(unsigned int streamId) {
     Info* info = mFrameInfo->find(buffer->frameNumber);
     if (info && info->outBuffers.find(streamId) != info->outBuffers.end()) {
         FrameBuffer* frameBuffer = info->outBuffers[streamId];
+
+        FrameMetadata& md = frameBuffer->_d()->metadata();
+        md.status = FrameMetadata::FrameSuccess;
+        md.sequence = static_cast<unsigned int>(buffer->sequence);
+        md.timestamp = buffer->timestamp;
+        auto mdPlanes = md.planes();
+        const auto& fbPlanes = frameBuffer->planes();
+        for (unsigned int i = 0; i < mdPlanes.size() && i < fbPlanes.size(); i++)
+            mdPlanes[i].bytesused = fbPlanes[i].length;
+
         pipe()->completeBuffer(info->request, frameBuffer);
 
         mFrameInfo->bufferReady(buffer->frameNumber, streamId);
