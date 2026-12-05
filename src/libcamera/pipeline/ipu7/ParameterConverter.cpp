@@ -757,9 +757,12 @@ void ParameterConverter::controls2DataContext(int cameraId, const ControlList& c
 
     // Others
     // controls::ScalerCrop
+    // The HAL zoom region holds absolute right/bottom coordinates
     const auto& scalerCrop = controls.get<Rectangle>(controls::ScalerCrop).value_or(Rectangle());
-    context->zoomRegion = {scalerCrop.x, scalerCrop.y, static_cast<int32_t>(scalerCrop.width),
-                           static_cast<int32_t>(scalerCrop.height), context->zoomRegion.ratio};
+    context->zoomRegion = {scalerCrop.x, scalerCrop.y,
+                           scalerCrop.x + static_cast<int32_t>(scalerCrop.width),
+                           scalerCrop.y + static_cast<int32_t>(scalerCrop.height),
+                           context->zoomRegion.ratio};
 
     // controls::draft::FaceDetectMode
     auto faceMode = controls.get(controls::draft::FaceDetectMode);
@@ -887,11 +890,18 @@ void ParameterConverter::dataContext2Controls(int cameraId, const DataContext* c
     controls.set(controls::FrameDuration, static_cast<int64_t>(aiqResult->mFrameDuration));  // us
     // controls::SensorTimestamp: done in shutterReady()
     controls.set(controls::draft::SensorRollingShutterSkew,
-                 static_cast<int64_t>(aiqResult->mFrameDuration) * 1000);  // ns
+                 static_cast<int64_t>(aiqResult->mRollingShutter) * 1000);  // ns
 
+    // No crop requested: the full pixel array (ScalerCropMaximum) is used
     Rectangle crop = {context->zoomRegion.left, context->zoomRegion.top,
                       static_cast<uint32_t>(context->zoomRegion.right - context->zoomRegion.left),
                       static_cast<uint32_t>(context->zoomRegion.bottom - context->zoomRegion.top)};
+    if (crop.isNull()) {
+        std::string str = "sensor.info.pixelArraySize";
+        auto pixel = PlatformData::getInt32StaticMetadata(cameraId, str);
+        if (pixel.size() == 2)
+            crop = Rectangle(0, 0, pixel[0], pixel[1]);
+    }
     controls.set(controls::ScalerCrop, crop);
 
     int32_t testPatternMode = controls::draft::TestPatternModeOff;
