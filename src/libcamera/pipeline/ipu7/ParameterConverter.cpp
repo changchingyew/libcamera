@@ -146,7 +146,8 @@ void ParameterConverter::fillLensStaticMetadata(int cameraId, ControlInfoMap::Ma
         if(isValueSupported(mode, controls::draft::LensShadingMapModeValues))
             lensSM.push_back(static_cast<int32_t>(mode));
     }
-    controls[&controls::draft::LensShadingMapMode] = ControlInfo(lensSM);
+    if (!lensSM.empty())
+        controls[&controls::draft::LensShadingMapMode] = ControlInfo(lensSM);
 
     /*
      * LensPosition is in dioptres, as is the Android minimum focus distance.
