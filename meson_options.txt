@@ -52,6 +52,12 @@ option('ipas',
                    'rppx1', 'softisp', 'vimc'],
         description : 'Select which IPA modules to build')
 
+option('ipu7-version',
+        type : 'combo',
+        choices : ['ipu7x', 'ipu75xa', 'ipu8'],
+        value : 'ipu75xa',
+        description : 'IPU generation the ipu7 pipeline handler and IPA are built for')
+
 option('lc-compliance',
         type : 'feature',
         value : 'auto',
@@ -80,6 +86,7 @@ option('pipelines',
             'auto',
             'imx8-isi',
             'ipu3',
+            'ipu7',
             'mali-c55',
             'rcar-gen4',
             'rkisp1',
