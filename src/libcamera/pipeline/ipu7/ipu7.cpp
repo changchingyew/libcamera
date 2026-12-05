@@ -162,25 +162,25 @@ class IPU7CameraData : public Camera::Private, public icamera::EventListener {
 
  private:
     // Pipeline elements
-    CameraStream* mCameraStream[MAX_STREAM_NUMBER];
+    CameraStream* mCameraStream[MAX_STREAM_NUMBER] = {};
     std::map<int, uuid> mStreamIdToPortMap;
     std::vector<int> mSortedStreamIds;  // Used to save sorted stream ids with descending order.
-    StreamSource* mProducer;
+    StreamSource* mProducer = nullptr;
 
     IProcessingUnit* mProcessingUnit;
 
-    LensHw* mLensCtrl;
-    SensorHwCtrl* mSensorCtrl;
-    SofSource* mSofSource;
-    AiqUnitBase* m3AControl;
+    LensHw* mLensCtrl = nullptr;
+    SensorHwCtrl* mSensorCtrl = nullptr;
+    SofSource* mSofSource = nullptr;
+    AiqUnitBase* m3AControl = nullptr;
     // CSI_META_S
-    CsiMetaDevice* mCsiMetaDevice;
+    CsiMetaDevice* mCsiMetaDevice = nullptr;
     // CSI_META_E
     // Internal used variable
     int mStreamNum;
     bool mPerframeControlSupport;
 
-    RequestThread* mRequestThread;
+    RequestThread* mRequestThread = nullptr;
     class ResultHandler : public Object {
      public:
         ResultHandler(IPU7CameraData* cameraData) : mCameraData(cameraData) {}
@@ -197,7 +197,7 @@ class IPU7CameraData : public Camera::Private, public icamera::EventListener {
         IPU7CameraData* mCameraData;
     };
     std::unique_ptr<ResultHandler> mResultHandler;
-    Thread* mResultThread;
+    Thread* mResultThread = nullptr;
 
     std::shared_ptr<CameraScheduler> mScheduler;
 
@@ -207,7 +207,7 @@ class IPU7CameraData : public Camera::Private, public icamera::EventListener {
     mutable Mutex mMutex;
     std::queue<Request*> mPendingRequests;
 
-    Camera3AMetadata* mCamera3AMetadata;
+    Camera3AMetadata* mCamera3AMetadata = nullptr;
     bool mCameraStarted;
     std::map<int32_t, int32_t> mRequestInProgress;
     std::condition_variable mRequestCondition;
@@ -344,6 +344,8 @@ IPU7CameraData::IPU7CameraData(PipelineHandler* pipe, int32_t cameraId)
 IPU7CameraData::~IPU7CameraData() {
     LOG(IPU7, Info) << "<id" << mCameraId << ">@" << __func__;
 
+    /* The handler is bound to mResultThread, release it first */
+    mResultHandler.reset();
     delete mResultThread;
     // Clear the media control when close the device.
     MediaControl* mc = MediaControl::getInstance();
