@@ -1704,6 +1704,7 @@ bool PipelineHandlerIPU7::match(DeviceEnumerator* enumerator) {
     }
 
     if (icamera::PlatformData::isUsingGpuIpa()) {
+#ifdef IPU7_IGPU_IPA
         IGPUIPAClient::createInstance(this);
         fine = IGPUIPAClient::getInstance()->isIPAFine();
         if (fine) {
@@ -1713,6 +1714,9 @@ bool PipelineHandlerIPU7::match(DeviceEnumerator* enumerator) {
             IGPUIPAClient::removeInstance();
             return false;
         }
+#else
+        LOG(IPU7, Warning) << "GPU IPA requested but not built, see the ipu7-igpu option";
+#endif
     }
 
     int ret = registerCameras();

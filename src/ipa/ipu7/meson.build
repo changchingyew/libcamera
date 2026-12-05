@@ -53,6 +53,32 @@ ipu7_ipa_dependencies += [
     ia_cca,
 ]
 
+mod = shared_module(ipa_name,
+                    [ipu7_ipa_sources, ipu7_ipa_local_include],
+                    name_prefix : '',
+                    include_directories : ipu7_ipa_includes,
+                    dependencies : ipu7_ipa_dependencies,
+                    cpp_args : ipu7_ipa_args,
+                    link_with : libipa,
+                    install : true,
+                    install_dir : ipa_install_dir)
+
+if ipa_sign_module
+    custom_target(ipa_name + '.so.sign',
+                  input : mod,
+                  output : ipa_name + '.so.sign',
+                  command : [ipa_sign, ipa_priv_key, '@INPUT@', '@OUTPUT@'],
+                  install : false,
+                  build_by_default : true)
+endif
+
+ipa_names += ipa_name
+
+# The iGPU IPA module is not used yet.
+if not get_option('ipu7-igpu')
+    subdir_done()
+endif
+
 igpu_ipa_includes = [
     ipa_includes,
     libipa_includes,
@@ -85,24 +111,7 @@ igpu_mod = shared_module(ipa_igpu_name,
                         install : true,
                         install_dir : ipa_install_dir)
 
-mod = shared_module(ipa_name,
-                    [ipu7_ipa_sources, ipu7_ipa_local_include],
-                    name_prefix : '',
-                    include_directories : ipu7_ipa_includes,
-                    dependencies : ipu7_ipa_dependencies,
-                    cpp_args : ipu7_ipa_args,
-                    link_with : libipa,
-                    install : true,
-                    install_dir : ipa_install_dir)
-
 if ipa_sign_module
-    custom_target(ipa_name + '.so.sign',
-                  input : mod,
-                  output : ipa_name + '.so.sign',
-                  command : [ipa_sign, ipa_priv_key, '@INPUT@', '@OUTPUT@'],
-                  install : false,
-                  build_by_default : true)
-
     custom_target(ipa_igpu_name + '.so.sign',
                   input : igpu_mod,
                   output : ipa_igpu_name + '.so.sign',
@@ -111,5 +120,4 @@ if ipa_sign_module
                   build_by_default : true)
 endif
 
-ipa_names += ipa_name
 ipa_names += ipa_igpu_name

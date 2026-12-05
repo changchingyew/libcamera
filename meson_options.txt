@@ -52,6 +52,11 @@ option('ipas',
                    'rppx1', 'softisp', 'vimc'],
         description : 'Select which IPA modules to build')
 
+option('ipu7-igpu',
+        type : 'boolean',
+        value : false,
+        description : 'Build the ipu7 iGPU IPA module and connect the pipeline handler to it')
+
 option('ipu7-version',
         type : 'combo',
         choices : ['ipu7x', 'ipu75xa', 'ipu8'],

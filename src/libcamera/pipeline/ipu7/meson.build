@@ -246,3 +246,7 @@ libcamera_deps += [
 includes += include_directories('.')
 
 libcamera_args += ipu7_hal_warning_args
+
+if get_option('ipu7-igpu')
+    libcamera_args += '-DIPU7_IGPU_IPA'
+endif
