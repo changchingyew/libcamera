@@ -40,8 +40,10 @@ ipu7_ipa_args = [
     '-DPAC_ENABLE',
 ]
 
-ia_imaging_dep = dependency('ia_imaging-ipu75xa', required : true)
-ia_cca = cc.find_library('ia_cca-ipu75xa', required : true,
+# Use the IA libraries of the IPU version libcamhal is built for.
+ipu_version = libcamhal_dep.get_variable(pkgconfig : 'ipuversion')
+ia_imaging_dep = dependency('ia_imaging-' + ipu_version, required : true)
+ia_cca = cc.find_library('ia_cca-' + ipu_version, required : true,
                          dirs : ia_imaging_dep.get_variable(pkgconfig : 'libdir'))
 
 ipu7_ipa_dependencies += [
