@@ -43,9 +43,21 @@ IPUFrames::~IPUFrames() {
 }
 
 void IPUFrames::clear() {
+    flush();
+}
+
+/* Recycle all requests in processing and return them in frame number order */
+std::vector<Request*> IPUFrames::flush() {
     MutexLocker locker(mMutex);
 
+    std::vector<Request*> requests;
+    for (auto& it : mProcessingRequests) {
+        requests.push_back(it.second->request);
+        mAvailableRequestBuffers.push(it.second);
+    }
     mProcessingRequests.clear();
+
+    return requests;
 }
 
 Info* IPUFrames::create(Request* request) {
@@ -70,6 +82,9 @@ Info* IPUFrames::create(Request* request) {
     info->metadataReady = false;
     info->shutterReady = false;
     info->isStill = false;
+    /* Not empty if the request was flushed before completion */
+    info->outBuffers.clear();
+    info->inBuffer.clear();
 
     mProcessingRequests[id] = info;
 

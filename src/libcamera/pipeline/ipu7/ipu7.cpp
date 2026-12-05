@@ -96,6 +96,7 @@ class IPU7CameraData : public Camera::Private, public icamera::EventListener {
 
     void start(const ControlList* controls);
     void stop();
+    std::vector<Request*> takeUncompletedRequests();
     bool acquireDevice();
     void releaseDevice();
 
@@ -403,19 +404,36 @@ void IPU7CameraData::start(const ControlList* controls) {
 
 void IPU7CameraData::stop() {
     // mCameraStarted is accessed only in capture thread, no need to lock
-    if (!mCameraStarted) return;
+    if (mCameraStarted) {
+        mCameraStarted = false;
+        if (mPrivacyStarted)
+            mPrivacyControl->stop();
+        else
+            stopStream();
+    }
 
-    mCameraStarted = false;
-    if (mPrivacyStarted)
-        mPrivacyControl->stop();
-    else
-        stopStream();
-
+    /* Undo start() even if no request started the stream */
     mScheduler->stop();
     mRequestThread->requestStop();
     mResultThread->exit();
     mResultThread->wait();
     unbindListeners();
+}
+
+/*
+ * Return the requests that have not completed, oldest first: those queued to
+ * the HAL, then those not queued yet. Only call when stopped.
+ */
+std::vector<Request*> IPU7CameraData::takeUncompletedRequests() {
+    std::vector<Request*> requests = mFrameInfo->flush();
+
+    MutexLocker locker(mMutex);
+    while (!mPendingRequests.empty()) {
+        requests.push_back(mPendingRequests.front());
+        mPendingRequests.pop();
+    }
+
+    return requests;
 }
 
 bool IPU7CameraData::acquireDevice() {
@@ -1626,6 +1644,10 @@ void PipelineHandlerIPU7::stopDevice(Camera* camera) {
 
     IPU7CameraData *data = cameraData(camera);
     data->stop();
+
+    /* All queued requests must be completed when stopDevice() returns */
+    for (Request* request : data->takeUncompletedRequests())
+        cancelRequest(request);
 }
 
 int PipelineHandlerIPU7::queueRequestDevice(Camera* camera, Request* request) {

@@ -17,6 +17,7 @@
 #pragma once
 
 #include <set>
+#include <vector>
 #include <map>
 #include <queue>
 
@@ -63,6 +64,7 @@ class IPUFrames {
     ~IPUFrames();
 
     void clear();
+    std::vector<Request*> flush();
 
     Info* create(Request* request);
     Info* find(unsigned int frameNumber);
