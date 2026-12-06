@@ -20,11 +20,14 @@
 #include "MediaControl.h"
 
 #include <linux/v4l2-mediabus.h>
+#include <linux/v4l2-subdev.h>
 #include <linux/videodev2.h>
 
+#include <algorithm>
 #include <fstream>
 #include <stack>
 #include <string>
+#include <vector>
 
 #include "ParamDataType.h"
 #include "PlatformData.h"
@@ -277,10 +280,64 @@ int MediaControl::setSelection(int cameraId, const McFormat* format, int targetW
     return OK;
 }
 
-int MediaControl::setRoute(int cameraId, McRoute* route) {
+/*
+ * Apply the routing tables of the MediaCtlConf, one VIDIOC_SUBDEV_S_ROUTING per
+ * subdevice, as the HAL MediaControl does. S_ROUTING resets the formats and the
+ * stream state of the subdevice, which other cameras sharing it (for instance
+ * on the same CSI-2 receiver) depend on, so it is skipped when the current
+ * routing table already matches.
+ */
+int MediaControl::setRouting(int cameraId, MediaCtlConf* mc, bool enableRouting) {
     LOG1("<id%d> %s", cameraId, __func__);
 
-    /* TODO: Need Google to implemment the API */
+    for (auto& routing : mc->routings) {
+        if (routing.second.empty()) continue;
+
+        libcamera::MediaEntity* entity = mIsysDev->getEntityByName(routing.first);
+        CheckAndLogError(!entity, BAD_VALUE, "No entity %s for routing", routing.first.c_str());
+        V4L2Subdevice* subDev = V4l2DeviceFactory::getSubDev(cameraId, entity->deviceNode());
+        CheckAndLogError(!subDev, BAD_VALUE, "No subdevice for %s", routing.first.c_str());
+
+        std::vector<v4l2_subdev_route> routes;
+        for (const McRoute& route : routing.second) {
+            v4l2_subdev_route r = {};
+            r.sink_pad = route.sinkPad;
+            r.sink_stream = route.sinkStream;
+            r.source_pad = route.srcPad;
+            r.source_stream = route.srcStream;
+            r.flags = enableRouting ? route.flag : (route.flag & ~V4L2_SUBDEV_ROUTE_FL_ACTIVE);
+            LOG1("<id%d> route %s %u/%u -> %u/%u flags 0x%x", cameraId, routing.first.c_str(),
+                 r.sink_pad, r.sink_stream, r.source_pad, r.source_stream, r.flags);
+            routes.push_back(r);
+        }
+
+        if (enableRouting) {
+            std::vector<v4l2_subdev_route> current(routes.size());
+            uint32_t numCurrent = current.size();
+            bool match = subDev->GetRouting(current.data(), &numCurrent) == 0 &&
+                         numCurrent == routes.size();
+            for (size_t i = 0; i < routes.size() && match; i++) {
+                match = std::any_of(current.begin(), current.end(),
+                                    [&](const v4l2_subdev_route& c) {
+                                        return c.sink_pad == routes[i].sink_pad &&
+                                               c.sink_stream == routes[i].sink_stream &&
+                                               c.source_pad == routes[i].source_pad &&
+                                               c.source_stream == routes[i].source_stream &&
+                                               c.flags == routes[i].flags;
+                                    });
+            }
+            if (match) {
+                LOG1("<id%d> routes of %s already set", cameraId, routing.first.c_str());
+                continue;
+            }
+        }
+
+        int ret = subDev->SetRouting(routes.data(), routes.size());
+        CheckAndLogError(ret != 0, ret, "Failed to set the routing of %s: %d",
+                         routing.first.c_str(), ret);
+        LOGI("<id%d> set %zu route(s) on %s", cameraId, routes.size(), routing.first.c_str());
+    }
+
     return OK;
 }
 
@@ -289,8 +346,9 @@ int MediaControl::mediaCtlSetup(int cameraId, MediaCtlConf* mc, int width, int h
     /* Setup controls in format Configuration */
     setMediaMcCtl(cameraId, mc->ctls);
 
-    int ret = OK;
-    /* TODO: Set routing */
+    /* Routing first: setting it resets the formats of the subdevice. */
+    int ret = setRouting(cameraId, mc, true);
+    CheckAndLogError(ret != OK, ret, "set MediaCtlConf routing failed: ret = %d", ret);
 
     /* Set format & selection in format Configuration */
     for (auto& fmt : mc->formats) {
@@ -327,8 +385,11 @@ int MediaControl::getVCMI2CAddr(const char* vcmName, string* vcmI2CAddr) {
 void MediaControl::mediaCtlClear(int cameraId, MediaCtlConf* mc) {
     LOG1("<id%d> %s", cameraId, __func__);
 
-    /* TODO: Google doesn't have the API to set routing */
-    /* Clear routing */
+    /*
+     * Routes are left active, as in the HAL MediaControl: setting the routing
+     * resets the stream state of the subdevice, which would disrupt other
+     * cameras that share it. setRouting() skips routes that are already set.
+     */
 }
 
 // This function must be called after enumEntities().

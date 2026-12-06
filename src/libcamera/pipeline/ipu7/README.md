@@ -40,11 +40,13 @@ generates it from the media graph with the libcamera `MediaGraphWalker`:
 
 - The path is found by walking the graph upstream from the ISYS capture video
   nodes to the sensor entity, through the CSI-2 receiver of the port given in
-  `availableSensors` (e.g. `ov13b10-wf-0`) if any. The first path that the
-  current routing of the receiver feeds is used.
+  `availableSensors` (e.g. `ov13b10-wf-0`) if any. A path that the current
+  routing of the subdevices already feeds is preferred; otherwise the first
+  path is used, and its routes are set when the camera starts.
 - The sensor runs at its largest Bayer format, which is also the ISYS output.
 - The configuration enables the links of the path, sets the format on the
-  sensor source pad and on every subdevice sink pad, and names the capture
+  sensor source pad and on every subdevice sink pad, sets the routes of the
+  subdevices that support streams, and names the capture
   node (`VIDEO_GENERIC`), receiver (`VIDEO_ISYS_RECEIVER`) and sensor
   (`VIDEO_PIXEL_ARRAY`). One configuration is generated per `mcId` used by the
   `supportedStreamConfig` entries.

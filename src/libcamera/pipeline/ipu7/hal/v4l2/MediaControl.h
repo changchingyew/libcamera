@@ -288,7 +288,7 @@ class MediaControl {
     libcamera::MediaEntity* getEntityByName(const char* name);
 
     int setupLink(McLink &link);
-    int setRoute(int cameraId, McRoute* route);
+    int setRouting(int cameraId, MediaCtlConf* mc, bool enableRouting);
 
     // set up MediaCtlConf info.
     void setMediaMcCtl(int cameraId, std::vector<McCtl> ctls);

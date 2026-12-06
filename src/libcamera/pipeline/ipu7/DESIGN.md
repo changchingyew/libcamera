@@ -106,7 +106,7 @@ flowchart LR
 | HAL file | Replaced by | Reason |
 | --- | --- | --- |
 | `src/iutils/Thread.{h,cpp}` | `libcamera/src/iutils/Thread.h` (HAL libcamera overlay) | HAL threads must be `libcamera::Thread`s; libcamera treats foreign threads as its main thread |
-| `src/v4l2/MediaControl.{h,cpp}` | `hal/v4l2/MediaControl.{h,cpp}` | Uses the `MediaDevice` acquired by the pipeline handler instead of opening the media device itself |
+| `src/v4l2/MediaControl.{h,cpp}` | `hal/v4l2/MediaControl.{h,cpp}` | Uses the `MediaDevice` acquired by the pipeline handler instead of opening the media device itself; applies routes like the HAL (see [Routing](#routing)) |
 | `src/3a/IntelCca.cpp`, `IntelCcaWorker.h` | `hal/IntelCcaWorker.h` → `ipa/client/CcaClient.{h,cpp}` | 3A runs in the IPA (`IPA_SANDBOXING`); libcamera does not load the CCA libraries |
 | `src/platformdata/CameraParserInvoker.cpp` | `hal/platformdata/CameraParserInvoker.cpp` | Generates the `MediaCtlConfig` of sensor files that have none (see [Topology generation](#topology-generation)) |
 
@@ -198,9 +198,29 @@ flowchart TD
 
 The sensor entity is matched like the HAL does: the sensor name up to the
 first `-`, followed by the I2C address (`ov13b10-wf` matches
-`ov13b10 1-0010`). The HAL `MediaControl` doesn't apply routes, so the path
-must be one that the current routing tables already feed; routes are still
-recorded in the configuration for subdevices that support streams.
+`ov13b10 1-0010`). A path that the current routing tables already feed is
+preferred, as changing the routing of a subdevice disrupts other cameras that
+share it; otherwise the first path is used and its routes are set when the
+camera starts. Routes are recorded for subdevices that support streams.
+
+### Routing
+
+`MediaControl::mediaCtlSetup()` applies the `route` entries of the
+`MediaCtlConf` (from the sensor file or generated) before the formats, as
+setting the routing resets the formats of a subdevice. It sets the routing
+table of each subdevice with one `VIDIOC_SUBDEV_S_ROUTING` holding all of the
+routes listed for it, which replace the previous table. As in the HAL
+`MediaControl`:
+
+- The routing is not set when the current table already holds exactly the
+  same routes, because `S_ROUTING` resets the stream state of the subdevice,
+  which another camera sharing it (for instance on the same CSI-2 receiver)
+  may be using.
+- Routes are left active when the camera stops (`mediaCtlClear()`).
+
+A configuration for several cameras sharing a subdevice must therefore list
+the routes of all of them for that subdevice, as the HAL sensor files do with
+`sensorCommonConfig`.
 
 ## Camera lifecycle
 
@@ -468,5 +488,4 @@ flowchart TB
   slower on the ISYS.
 - The iGPU IPA is a placeholder.
 - Generated topologies use the largest Bayer format of the sensor for all
-  streams, and only paths that the current routing tables feed, as the HAL
-  `MediaControl` doesn't apply routes.
+  streams.

@@ -81,8 +81,9 @@ bool supportsStreams(SubdevCache &subdevs, const MediaEntity *entity)
 
 /*
  * Check that the current routing tables of the subdevices of a path route
- * each of its streams. The HAL media controller doesn't apply routes, so a
- * path only carries data if the current routing already matches it.
+ * each of its streams. Such a path is preferred, as it doesn't need the
+ * routing to be changed: setting the routing of a subdevice resets its stream
+ * state, which other cameras sharing it depend on.
  */
 bool routedByCurrentRouting(SubdevCache &subdevs, const MediaGraphWalker::Path &path)
 {
@@ -200,16 +201,19 @@ int generateMediaCtlConfs(MediaControl *mc, const std::string &sinkEntityName,
 		return -ENOENT;
 	}
 
-	/* Prefer the first path that the current routing tables feed. */
+	/*
+	 * Prefer the first path that the current routing tables feed, or else
+	 * use the first path, whose routes are set when the camera starts.
+	 */
 	SubdevCache subdevs;
 	auto it = std::find_if(candidates.begin(), candidates.end(),
 			       [&](const MediaGraphWalker::Path &path) {
 				       return routedByCurrentRouting(subdevs, path);
 			       });
 	if (it == candidates.end()) {
-		LOG(IPU7Topology, Warning)
+		LOG(IPU7Topology, Info)
 			<< "No path from " << candidates[0].back().entity->name()
-			<< " matches the current routing, using the first one";
+			<< " matches the current routing, the routing will be set";
 		it = candidates.begin();
 	}
 	const MediaGraphWalker::Path &path = *it;
