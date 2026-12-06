@@ -108,6 +108,7 @@ flowchart LR
 | `src/iutils/Thread.{h,cpp}` | `libcamera/src/iutils/Thread.h` (HAL libcamera overlay) | HAL threads must be `libcamera::Thread`s; libcamera treats foreign threads as its main thread |
 | `src/v4l2/MediaControl.{h,cpp}` | `hal/v4l2/MediaControl.{h,cpp}` | Uses the `MediaDevice` acquired by the pipeline handler instead of opening the media device itself |
 | `src/3a/IntelCca.cpp`, `IntelCcaWorker.h` | `hal/IntelCcaWorker.h` → `ipa/client/CcaClient.{h,cpp}` | 3A runs in the IPA (`IPA_SANDBOXING`); libcamera does not load the CCA libraries |
+| `src/platformdata/CameraParserInvoker.cpp` | `hal/platformdata/CameraParserInvoker.cpp` | Generates the `MediaCtlConfig` of sensor files that have none (see [Topology generation](#topology-generation)) |
 
 The source list in `meson.build` follows the HAL's libcamera CMake core
 (`cmake/LibcameraCore.cmake`), excluding the replaced files and adding the
@@ -116,8 +117,9 @@ static graph descriptors of the selected IPU version from
 (`IPU_SYSVER_<ver>`, `GRC_<VER>`), the configuration directory
 (`CAMERA_DEFAULT_CFG_PATH`) and the imaging libraries.
 
-`MediaControl.cpp` is compiled in the libcamera target rather than in the HAL
-library, because it needs the libcamera kernel headers (`linux/media.h`),
+`MediaControl.cpp` and `MediaCtlConfGenerator.cpp` are compiled in the
+libcamera target rather than in the HAL library, because they need the
+libcamera kernel headers (`linux/media.h`),
 while the HAL library uses the HAL's own copies of the kernel headers. The
 HAL library is built without `werror`, as it is third-party code.
 
@@ -126,7 +128,7 @@ flowchart LR
     sub["ipu7-camera-hal<br/>(submodule)"] --> core["ipu7-hal-core.a"]
     ovl["hal/ overrides"] --> core
     core -->|link_whole| lcso["libcamera.so"]
-    ph["ipu7.cpp, ipa/client,<br/>hal/v4l2/MediaControl.cpp"] --> lcso
+    ph["ipu7.cpp, ipa/client,<br/>hal/v4l2/MediaControl.cpp,<br/>MediaCtlConfGenerator.cpp"] --> lcso
     log["libia_log-#lt;ver#gt;"] --> lcso
     ipasrc["src/ipa/ipu7"] --> ipaso["ipa_ipu7.so"]
     ccalib["libia_cca-#lt;ver#gt;<br/>ia_imaging-#lt;ver#gt;"] --> ipaso
@@ -168,6 +170,37 @@ supported stream configuration are registered.
 
 The iGPU IPA is connected only when the HAL configuration asks for it and the
 `ipu7-igpu` option is enabled.
+
+### Topology generation
+
+The HAL describes the media controller topology of each camera in the
+`MediaCtlConfig` section of its sensor file, parsed into
+`CameraInfo::mMediaCtlConfs`. The HAL uses it to set up the links and formats
+when a stream starts (`MediaControl::mediaCtlSetup()`), to find the capture,
+receiver and sensor nodes (`PlatformData::getDevNameByType()`), and to select
+a configuration per stream (`PlatformData::selectMcConf()`).
+
+The libcamera variant of `CameraParserInvoker` calls
+`generateMediaCtlConfs()` after parsing each sensor file, for every camera
+from that file without a `MediaCtlConfig`. `PlatformData` keeps its parsed
+configuration private, so the parser, which fills it, is the only place where
+the HAL can be extended without modifying the submodule.
+
+```mermaid
+flowchart TD
+    parse["CameraSensorsParser::run()<br/>sensor file without MediaCtlConfig"] --> gen["generateMediaCtlConfs()"]
+    gen --> walk["MediaGraphWalker (Topology)<br/>upstream from each ISYS capture node"]
+    walk --> filter["paths ending at the sensor entity,<br/>through the CSI-2 receiver of the port"]
+    filter --> route["first path fed by the current<br/>receiver routing"]
+    route --> fmt["largest Bayer format of the sensor"]
+    fmt --> conf["MediaCtlConf per mcId:<br/>links, formats, routes, video nodes"]
+```
+
+The sensor entity is matched like the HAL does: the sensor name up to the
+first `-`, followed by the I2C address (`ov13b10-wf` matches
+`ov13b10 1-0010`). The HAL `MediaControl` doesn't apply routes, so the path
+must be one that the current routing tables already feed; routes are still
+recorded in the configuration for subdevices that support streams.
 
 ## Camera lifecycle
 
@@ -434,3 +467,6 @@ flowchart TB
 - The HAL maps a large number of raw buffers for ZSL, which makes stream start
   slower on the ISYS.
 - The iGPU IPA is a placeholder.
+- Generated topologies use the largest Bayer format of the sensor for all
+  streams, and only paths that the current routing tables feed, as the HAL
+  `MediaControl` doesn't apply routes.

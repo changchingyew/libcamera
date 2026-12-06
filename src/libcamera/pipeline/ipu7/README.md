@@ -30,6 +30,28 @@ Supported streams:
 - Only HAL cameras whose sensor is present and that offer an NV12 or SGRBG10
   configuration are registered.
 
+## Media topology
+
+The HAL sensor configuration file (`sensors/<sensor>.json`) normally describes
+the media controller topology of the camera in its `MediaCtlConfig` section:
+the links, formats, routes and video nodes from the sensor to the ISYS capture
+node. When a sensor file has no `MediaCtlConfig`, the pipeline handler
+generates it from the media graph with the libcamera `MediaGraphWalker`:
+
+- The path is found by walking the graph upstream from the ISYS capture video
+  nodes to the sensor entity, through the CSI-2 receiver of the port given in
+  `availableSensors` (e.g. `ov13b10-wf-0`) if any. The first path that the
+  current routing of the receiver feeds is used.
+- The sensor runs at its largest Bayer format, which is also the ISYS output.
+- The configuration enables the links of the path, sets the format on the
+  sensor source pad and on every subdevice sink pad, and names the capture
+  node (`VIDEO_GENERIC`), receiver (`VIDEO_ISYS_RECEIVER`) and sensor
+  (`VIDEO_PIXEL_ARRAY`). One configuration is generated per `mcId` used by the
+  `supportedStreamConfig` entries.
+
+The generated topology is logged in the `IPU7Topology` category at the `INFO`
+level. A `MediaCtlConfig` in the sensor file always takes precedence.
+
 Supported controls follow the upstream libcamera semantics (AE, AWB, AF,
 FrameDurationLimits, ScalerCrop, ...); the `ipu7` vendor controls add
 EdgeMode, Tonemap and JPEG application segment controls.
@@ -43,6 +65,7 @@ EdgeMode, Tonemap and JPEG application segment controls.
 | `Frames.*`, `ZslCapture.*`   | Request and buffer tracking, ZSL                      |
 | `PrivacyControl.*`, `HwPrivacyControl.*`, `MakerNoteBuilder.*` | Privacy mode, maker note |
 | `hal/`                       | libcamera variants of HAL files (take precedence over the submodule) |
+| `MediaCtlConfGenerator.cpp`  | MediaCtlConfig generated from the media graph for sensor files without one |
 | `ipa/`                       | IPA client: CcaClient (IntelCca over IPC), IPA client threads, shared memory |
 | `ipu7-camera-hal/`           | Submodule: Intel IPU7 camera HAL, used unmodified     |
 | `../../../ipa/ipu7/`         | IPA modules `ipa_ipu7` and `ipa_ipu7_igpu`            |
@@ -132,3 +155,4 @@ Logging:
 | `LIBCAMERA_LOG_LEVELS` | libcamera categories, e.g. `IPU7:DEBUG,IPAIPU:DEBUG`        |
 | `cameraDebug`          | HAL log level bitmask (`CamHAL[...]` lines)                |
 | `logSink=terminal`     | Send HAL logs to the terminal                             |
+| `CAMERA_CFG_PATH`      | HAL configuration directory, with a trailing `/` (default `<sysconfdir>/camera/<ver>/`) |

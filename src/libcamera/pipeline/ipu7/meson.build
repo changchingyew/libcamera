@@ -39,6 +39,9 @@ subdir('ipa')
 # order:
 # - hal/, hal/v4l2: libcamera-owned overrides (MediaControl on top of the
 #   libcamera MediaDevice, IntelCcaWorker.h for the IPA CCA client)
+# - hal/platformdata/CameraParserInvoker.cpp replaces the HAL source to
+#   generate the MediaCtlConfig of sensors whose configuration file has none,
+#   from the media graph (MediaCtlConfGenerator.cpp)
 # - ipu7-camera-hal/libcamera/src: the HAL's libcamera variant of
 #   iutils/Thread.h, based on libcamera::Thread
 ipu7_version = get_option('ipu7-version')
@@ -106,6 +109,7 @@ ipu7_hal_includes = include_directories(
 # with the pipeline handler.
 libcamera_sources += files([
     'hal/v4l2/MediaControl.cpp',
+    'MediaCtlConfGenerator.cpp',
 ])
 
 ipu7_hal_sources = files(
@@ -153,7 +157,8 @@ ipu7_hal_sources = files(
     ipu7_hal / 'src/iutils/ModuleTags.cpp',
     ipu7_hal / 'src/iutils/LogSink.cpp',
     ipu7_hal / 'src/platformdata/AiqInitData.cpp',
-    ipu7_hal / 'src/platformdata/CameraParserInvoker.cpp',
+    # libcamera variant: generates missing MediaCtlConfig from the media graph
+    'hal/platformdata/CameraParserInvoker.cpp',
     ipu7_hal / 'src/platformdata/CameraSensorsParser.cpp',
     ipu7_hal / 'src/platformdata/JsonCommonParser.cpp',
     ipu7_hal / 'src/platformdata/JsonParserBase.cpp',

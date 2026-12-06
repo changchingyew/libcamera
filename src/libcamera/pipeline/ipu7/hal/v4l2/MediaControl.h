@@ -210,6 +210,11 @@ class MediaControl {
     static void releaseInstance();
 
     /**
+     * \brief Get the ISYS media device
+     */
+    libcamera::MediaDevice* mediaDevice() const { return mIsysDev; }
+
+    /**
      * \brief Get the entity by name
      *
      * \return entity id if succeed or -1 if error
