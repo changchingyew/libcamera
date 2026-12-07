@@ -42,6 +42,8 @@ file structure:
     pipelines_match_list:
       - ... # pipeline name
     pipelines:
+      ipu7:
+        native_cameras: # true/false
       simple:
         supported_devices:
           - driver: # driver name, e.g. `mxc-isi`
@@ -124,6 +126,14 @@ LIBCAMERA_IPA_PROXY_PATH, ipa.proxy_paths
    Define custom full path for a proxy worker for a given executable name.
 
    Example value: ``${HOME}/.libcamera/proxy/worker:/opt/libcamera/vendor/proxy/worker``
+
+LIBCAMERA_IPU7_NATIVE_CAMERAS, pipelines.ipu7.native_cameras
+   When set to a non-empty string, register the YUV and RGB sources attached
+   to the IPU7 ISYS that no HAL sensor configuration describes, such as GMSL
+   sensors with an on-board ISP or HDMI bridges, as cameras captured without
+   processing. Disabled by default.
+
+   Example value: ``1``
 
 LIBCAMERA_PIPELINES_MATCH_LIST, pipelines_match_list
    Define an ordered list of pipeline names to be used to match the media

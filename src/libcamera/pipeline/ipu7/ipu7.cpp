@@ -34,9 +34,11 @@
 #include <libcamera/stream.h>
 
 #include "libcamera/internal/camera.h"
+#include "libcamera/internal/camera_manager.h"
 #include "libcamera/internal/device_enumerator.h"
 #include "libcamera/internal/dma_buf_allocator.h"
 #include "libcamera/internal/framebuffer.h"
+#include "libcamera/internal/global_configuration.h"
 #include "libcamera/internal/media_device.h"
 #include "libcamera/internal/pipeline_handler.h"
 #include "libcamera/internal/request.h"
@@ -45,6 +47,7 @@
 #include "Frames.h"
 #include "IPAClient.h"
 #include "IGPUIPAClient.h"
+#include "NativeCamera.h"
 #include "ParameterConverter.h"
 #include "SensorEnumerator.h"
 
@@ -286,16 +289,23 @@ class PipelineHandlerIPU7 : public PipelineHandler {
     IPU7CameraData *cameraData(Camera* camera) {
         return static_cast<IPU7CameraData*>(camera->_d());
     }
+    NativeCameraData *nativeData(Camera* camera) {
+        return mNativeCameras.count(camera) ? static_cast<NativeCameraData*>(camera->_d())
+                                            : nullptr;
+    }
 
     std::shared_ptr<MediaDevice> acquireIsys(DeviceEnumerator* enumerator);
     int registerCameras();
+    int registerNativeCameras();
     void setup();
     void tearDown();
  private:
     // hal setup done and cameras registered
     bool mHalInitialized;
-    // Sources of the media graph, for the topology generator
+    // Sources of the media graph, for the topology generator and native cameras
     SensorEnumerator mSensorEnumerator;
+    bool mNativeCamerasEnabled;
+    std::set<const Camera*> mNativeCameras;
     // Backs exportFrameBuffers(); the HAL imports the buffers as dma-bufs
     DmaBufAllocator mDmaBufAllocator;
 };
@@ -1538,6 +1548,7 @@ CameraConfiguration::Status IPU7CameraConfiguration::validate() {
 PipelineHandlerIPU7::PipelineHandlerIPU7(CameraManager* manager)
     : PipelineHandler(manager),
       mHalInitialized(false),
+      mNativeCamerasEnabled(false),
       mDmaBufAllocator(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
                        DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf) {
     LOG(IPU7, Info) << __FUNCTION__ << " Construct " << this;
@@ -1558,6 +1569,9 @@ PipelineHandlerIPU7::~PipelineHandlerIPU7() {
 std::unique_ptr<CameraConfiguration>
 PipelineHandlerIPU7::generateConfiguration(Camera* camera, std::span<const StreamRole> roles) {
     LOG(IPU7, Info) << "PipelineHandlerIPU7::generateConfiguration()";
+    if (NativeCameraData* native = nativeData(camera))
+        return native->generateConfiguration(roles);
+
     IPU7CameraData *data = cameraData(camera);
     std::unique_ptr<IPU7CameraConfiguration> config =
         std::make_unique<IPU7CameraConfiguration>(data);
@@ -1587,6 +1601,9 @@ PipelineHandlerIPU7::generateConfiguration(Camera* camera, std::span<const Strea
 }
 
 int PipelineHandlerIPU7::configure(Camera* camera, CameraConfiguration* c) {
+    if (NativeCameraData* native = nativeData(camera))
+        return native->configure(c);
+
     // do not call camera device config durning match() configuration
     // Fix me, needed add PipelineHandler CameraConfiguration check here
     if (!mHalInitialized) return 0;
@@ -1638,7 +1655,8 @@ int PipelineHandlerIPU7::configure(Camera* camera, CameraConfiguration* c) {
 
 int PipelineHandlerIPU7::exportFrameBuffers(Camera* camera, Stream* stream,
                                             std::vector<std::unique_ptr<FrameBuffer>> *buffers) {
-    UNUSED(camera);
+    if (NativeCameraData* native = nativeData(camera))
+        return native->exportFrameBuffers(stream, buffers);
 
     if (!mDmaBufAllocator.isValid()) {
         LOG(IPU7, Error) << "No dma-buf provider to export frame buffers";
@@ -1661,6 +1679,8 @@ int PipelineHandlerIPU7::exportFrameBuffers(Camera* camera, Stream* stream,
 
 int PipelineHandlerIPU7::start(Camera* camera, const ControlList* controls) {
     LOG(IPU7, Info) << "PipelineHandlerIPU7::start()";
+    if (NativeCameraData* native = nativeData(camera))
+        return native->start();
 
     IPU7CameraData *data = cameraData(camera);
     data->start(controls);
@@ -1669,6 +1689,10 @@ int PipelineHandlerIPU7::start(Camera* camera, const ControlList* controls) {
 
 void PipelineHandlerIPU7::stopDevice(Camera* camera) {
     LOG(IPU7, Info) << "PipelineHandlerIPU7::stopDevice()";
+    if (NativeCameraData* native = nativeData(camera)) {
+        native->stop();
+        return;
+    }
 
     IPU7CameraData *data = cameraData(camera);
     data->stop();
@@ -1680,6 +1704,8 @@ void PipelineHandlerIPU7::stopDevice(Camera* camera) {
 
 int PipelineHandlerIPU7::queueRequestDevice(Camera* camera, Request* request) {
     LOG(IPU7, Debug) << "PipelineHandlerIPU7::queueRequestDevice()";
+    if (NativeCameraData* native = nativeData(camera))
+        return native->queueRequest(request);
 
     IPU7CameraData *data = cameraData(camera);
     data->handleNewRequest(request);
@@ -1697,10 +1723,15 @@ bool PipelineHandlerIPU7::match(DeviceEnumerator* enumerator) {
 
     /*
      * Enumerate the sources of the media graph before the HAL parses its
-     * configuration, for the topology generator.
+     * configuration, so that the topology generator and the native cameras
+     * share the paths selected for them.
      */
     mSensorEnumerator.enumerate(isysDev.get());
     icamera::MediaControl::getInstance()->setSensorEnumerator(&mSensorEnumerator);
+
+    const GlobalConfiguration& configuration = cameraManager()->_d()->configuration();
+    mNativeCamerasEnabled =
+        configuration.option<bool>({ "pipelines", "ipu7", "native_cameras" }).value_or(false);
 
     setup();
 
@@ -1822,15 +1853,73 @@ int PipelineHandlerIPU7::registerCameras() {
 
     /* Select the paths of the other sources around those of the HAL cameras. */
     mSensorEnumerator.selectPaths();
+    registered += registerNativeCameras();
 
     return registered ? 0 : -ENODEV;
 }
 
+/*
+ * Register the sources that no HAL camera claimed and that output YUV or RGB
+ * as native cameras. Bayer sources need the HAL, with a sensor configuration
+ * and tuning.
+ */
+int PipelineHandlerIPU7::registerNativeCameras() {
+    int registered = 0;
+
+    for (const auto& source : mSensorEnumerator.sources()) {
+        if (source->claimed) continue;
+
+        const std::string& name = source->entity->name();
+        if (!source->isNative()) {
+            LOG(IPU7, Info) << "Not registering " << SensorEnumerator::busFormatName(source->busFormat)
+                            << " source '" << name << "': it needs a HAL sensor configuration"
+                            << " with tuning";
+            continue;
+        }
+
+        if (!mNativeCamerasEnabled) {
+            LOG(IPU7, Info) << "Not registering " << SensorEnumerator::busFormatName(source->busFormat)
+                            << " source '" << name << "': set pipelines.ipu7.native_cameras"
+                            << " or LIBCAMERA_IPU7_NATIVE_CAMERAS to register it";
+            continue;
+        }
+
+        if (!source->hasPath()) {
+            LOG(IPU7, Warning) << "Not registering '" << name << "': no free capture node";
+            continue;
+        }
+
+        auto data = std::make_unique<NativeCameraData>(this, &mSensorEnumerator, source->entity);
+        int ret = data->init();
+        if (ret < 0) {
+            LOG(IPU7, Warning) << "Failed to create the camera of '" << name << "': "
+                               << strerror(-ret);
+            continue;
+        }
+
+        source->claimed = true;
+
+        const std::string id = data->id();
+        std::set<Stream*> streams{ data->stream() };
+        std::shared_ptr<Camera> camera = Camera::create(std::move(data), id, streams);
+        mNativeCameras.insert(camera.get());
+        registerCamera(std::move(camera));
+
+        LOG(IPU7, Info) << "Registered native camera \"" << id << "\" for '" << name << "' on "
+                        << source->captureNode()->name();
+        registered++;
+    }
+
+    return registered;
+}
+
 bool PipelineHandlerIPU7::acquireDevice(Camera *camera) {
+    if (nativeData(camera)) return true;
     return cameraData(camera)->acquireDevice();
 }
 
 void PipelineHandlerIPU7::releaseDevice(Camera *camera) {
+    if (nativeData(camera)) return;
     cameraData(camera)->releaseDevice();
 }
 

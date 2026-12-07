@@ -96,7 +96,7 @@ struct EnvironmentOverride {
 	std::unique_ptr<EnvironmentProcessor> processor;
 };
 
-const std::array<EnvironmentOverride, 6> environmentOverrides{ {
+const std::array<EnvironmentOverride, 7> environmentOverrides{ {
 	{
 		"LIBCAMERA_IPA_CONFIG_PATH",
 		{ "ipa", "config_paths" },
@@ -113,6 +113,10 @@ const std::array<EnvironmentOverride, 6> environmentOverrides{ {
 		"LIBCAMERA_IPA_PROXY_PATH",
 		{ "ipa", "proxy_paths" },
 		std::make_unique<EnvironmentListProcessor>(":"),
+	}, {
+		"LIBCAMERA_IPU7_NATIVE_CAMERAS",
+		{ "pipelines", "ipu7", "native_cameras" },
+		std::make_unique<EnvironmentFixedProcessor<bool>>(true),
 	}, {
 		"LIBCAMERA_PIPELINES_MATCH_LIST",
 		{ "pipelines_match_list" },
