@@ -286,6 +286,7 @@ class PipelineHandlerIPU7 : public PipelineHandler {
         return static_cast<IPU7CameraData*>(camera->_d());
     }
 
+    std::shared_ptr<MediaDevice> acquireIsys(DeviceEnumerator* enumerator);
     int registerCameras();
     void setup();
     void tearDown();
@@ -1685,8 +1686,7 @@ int PipelineHandlerIPU7::queueRequestDevice(Camera* camera, Request* request) {
 bool PipelineHandlerIPU7::match(DeviceEnumerator* enumerator) {
     LOG(IPU7, Info) << "PipelineHandlerIPU7::match()";
 
-    DeviceMatch isysDm("intel-ipu7");
-    std::shared_ptr<MediaDevice> isysDev = acquireMediaDevice(enumerator, isysDm);
+    std::shared_ptr<MediaDevice> isysDev = acquireIsys(enumerator);
     if (!isysDev) return false;
 
     /* The libcamera MediaControl variant wraps the ISYS MediaDevice */
@@ -1723,6 +1723,28 @@ bool PipelineHandlerIPU7::match(DeviceEnumerator* enumerator) {
     mHalInitialized = true;
 
     return ret == 0;
+}
+
+/*
+ * The ISYS of IPU7 is driven by intel-ipu7, or by intel-ipu6 on kernels where
+ * it supports IPU7.x: accept the latter for IPU7 models only.
+ */
+std::shared_ptr<MediaDevice> PipelineHandlerIPU7::acquireIsys(DeviceEnumerator* enumerator) {
+    DeviceMatch ipu7Dm("intel-ipu7");
+    std::shared_ptr<MediaDevice> isysDev = acquireMediaDevice(enumerator, ipu7Dm);
+    if (isysDev) return isysDev;
+
+    DeviceMatch ipu6Dm("intel-ipu6");
+    isysDev = acquireMediaDevice(enumerator, ipu6Dm);
+    if (!isysDev) return nullptr;
+
+    if (isysDev->model().rfind("ipu7", 0) != 0) {
+        LOG(IPU7, Debug) << "Skipping " << isysDev->deviceNode() << " of model "
+                         << isysDev->model();
+        return nullptr;
+    }
+
+    return isysDev;
 }
 
 int PipelineHandlerIPU7::registerCameras() {
