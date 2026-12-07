@@ -12,3 +12,7 @@ foreach test : pipeline_tests
 
     test(test['name'], exe, suite : 'pipeline', is_parallel : true)
 endforeach
+
+if pipelines.contains('ipu7')
+    subdir('ipu7')
+endif

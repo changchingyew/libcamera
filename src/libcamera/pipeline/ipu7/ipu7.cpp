@@ -46,6 +46,7 @@
 #include "IPAClient.h"
 #include "IGPUIPAClient.h"
 #include "ParameterConverter.h"
+#include "SensorEnumerator.h"
 
 // FILE_SOURCE_S
 #include "FileSource.h"
@@ -293,6 +294,8 @@ class PipelineHandlerIPU7 : public PipelineHandler {
  private:
     // hal setup done and cameras registered
     bool mHalInitialized;
+    // Sources of the media graph, for the topology generator
+    SensorEnumerator mSensorEnumerator;
     // Backs exportFrameBuffers(); the HAL imports the buffers as dma-bufs
     DmaBufAllocator mDmaBufAllocator;
 };
@@ -1692,6 +1695,13 @@ bool PipelineHandlerIPU7::match(DeviceEnumerator* enumerator) {
     /* The libcamera MediaControl variant wraps the ISYS MediaDevice */
     icamera::MediaControl::createInstance(isysDev.get());
 
+    /*
+     * Enumerate the sources of the media graph before the HAL parses its
+     * configuration, for the topology generator.
+     */
+    mSensorEnumerator.enumerate(isysDev.get());
+    icamera::MediaControl::getInstance()->setSensorEnumerator(&mSensorEnumerator);
+
     setup();
 
     IPAClient::createInstance(this);
@@ -1802,7 +1812,17 @@ int PipelineHandlerIPU7::registerCameras() {
         registerCamera(std::move(camera));
         LOG(IPU7, Info) << "Registered Camera[" << cameraId << "] \"" << cameraName << "\"";
         registered++;
+
+        /* The HAL camera owns its sensor, and the path selected for it. */
+        if (SensorEnumerator::Source* source = mSensorEnumerator.findByDeviceNode(sensorDev))
+            source->claimed = true;
+        else
+            LOG(IPU7, Debug) << "No media graph source for " << sensorDev;
     }
+
+    /* Select the paths of the other sources around those of the HAL cameras. */
+    mSensorEnumerator.selectPaths();
+
     return registered ? 0 : -ENODEV;
 }
 

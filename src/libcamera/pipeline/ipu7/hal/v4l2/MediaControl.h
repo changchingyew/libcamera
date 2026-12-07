@@ -40,6 +40,10 @@
 #include "NodeInfo.h"
 #include "iutils/Thread.h"
 
+namespace libcamera {
+class SensorEnumerator;
+}
+
 namespace icamera {
 
 #define MEDIA_CTL_DEV_NAME "/dev/media"
@@ -215,6 +219,15 @@ class MediaControl {
     libcamera::MediaDevice* mediaDevice() const { return mIsysDev; }
 
     /**
+     * \brief Set and get the enumerator of the media graph sources, used to
+     * generate the topology of sensors whose configuration file has none
+     */
+    void setSensorEnumerator(libcamera::SensorEnumerator* enumerator) {
+        mSensorEnumerator = enumerator;
+    }
+    libcamera::SensorEnumerator* sensorEnumerator() const { return mSensorEnumerator; }
+
+    /**
      * \brief Get the entity by name
      *
      * \return entity id if succeed or -1 if error
@@ -304,6 +317,7 @@ class MediaControl {
     void setSensorOrientation(int cameraId);
 
     libcamera::MediaDevice* mIsysDev;
+    libcamera::SensorEnumerator* mSensorEnumerator = nullptr;
 
     static MediaControl* sMediaControl;
     static Mutex sLock;

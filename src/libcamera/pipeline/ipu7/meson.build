@@ -24,6 +24,7 @@ libcamera_sources += files([
     'AWBStateMachine.cpp',
     'PrivacyControl.cpp',
     'HwPrivacyControl.cpp',
+    'SensorEnumerator.cpp',
 # LIBCAMERA_NONE_UPSTREAM_S
     'MakerNoteBuilder.cpp',
 # LIBCAMERA_NONE_UPSTREAM_E
