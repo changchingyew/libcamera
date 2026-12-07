@@ -67,8 +67,10 @@ flowchart TB
 
 | Component | Location | Role |
 | --- | --- | --- |
-| `PipelineHandlerIPU7` | `ipu7.cpp` | Matches the `intel-ipu7` media device, initialises the HAL, connects to the IPA, registers cameras, implements the libcamera pipeline handler API |
-| `IPU7CameraData` | `ipu7.cpp` | Per-camera state: HAL objects, streams, request queue, active controls, result handling |
+| `PipelineHandlerIPU7` | `ipu7.cpp` | Matches the ISYS media device (`intel-ipu7`, or `intel-ipu6` with an `ipu7*` model), initialises the HAL, connects to the IPA, registers cameras, implements the libcamera pipeline handler API |
+| `SensorEnumerator` | `SensorEnumerator.cpp` | Finds the sources of the media graph, classifies them as Bayer, YUV or RGB, and selects a path to a capture node for each (see [Source enumeration](#source-enumeration)) |
+| `IPU7CameraData` | `ipu7.cpp` | Per-camera state of HAL cameras: HAL objects, streams, request queue, active controls, result handling |
+| `NativeCameraData` | `NativeCamera.cpp` | Cameras with a YUV or RGB source, captured by the ISYS directly without the HAL (see [Native cameras](#native-cameras)) |
 | `IPU7CameraConfiguration` | `ipu7.cpp` | Validates stream configurations against the HAL static metadata and keeps the stream roles |
 | `ParameterConverter`, `Camera3AMetadata`, `AE/AWB/AFStateMachine` | `*.cpp` | Convert libcamera controls to HAL parameters, and HAL results to libcamera metadata and 3A states |
 | `IPUFrames` | `Frames.cpp` | Tracks requests in flight and maps libcamera `FrameBuffer`s to HAL buffers |
@@ -148,8 +150,10 @@ sequenceDiagram
     participant IPA as ipa_ipu7
 
     CM->>PH: match(enumerator)
-    PH->>PH: acquireMediaDevice("intel-ipu7")
+    PH->>PH: acquireIsys()
     PH->>MC: createInstance(isysDev)
+    PH->>PH: SensorEnumerator::enumerate(isysDev)
+    PH->>MC: setSensorEnumerator()
     PH->>PD: init()
     Note over PD: Parse libcamhal_configs.json<br/>and sensor profiles from<br/>CAMERA_DEFAULT_CFG_PATH
     PH->>IC: createInstance()
@@ -161,15 +165,58 @@ sequenceDiagram
         PH->>PD: sensor subdevice present?
         PH->>PD: NV12 or SGRBG10 configuration?
         PH->>CM: registerCamera("cameraN")
+        PH->>PH: claim the source of the sensor
+    end
+    PH->>PH: SensorEnumerator::selectPaths()
+    loop each unclaimed YUV/RGB source
+        PH->>CM: registerCamera(firmware node path)
     end
 ```
 
 The HAL configuration may describe more cameras than are connected (for
 example generic ACPI profiles). Only cameras with a sensor subdevice and a
-supported stream configuration are registered.
+supported stream configuration are registered. The sources that no HAL camera
+claims are registered as native cameras when they output YUV or RGB and
+native cameras are enabled.
 
 The iGPU IPA is connected only when the HAL configuration asks for it and the
 `ipu7-igpu` option is enabled.
+
+### Source enumeration
+
+`SensorEnumerator::enumerate()` runs in `match()`, before the HAL parses its
+configuration. It walks the media graph upstream from every capture video
+node with the `MediaGraphWalker`, in both modes:
+
+- The topology walk, through all links, gives the candidate paths of each
+  origin of the walks (an entity without sink pads: a sensor, a bridge...),
+  recorded as a source with its source pad.
+- The active walk, through enabled links and active routes, gives the paths
+  that the current state already feeds.
+
+Each source is classified by the bus formats of its source pad: YUV, then
+RGB, then Bayer, so that a source that can output processed images is used
+as such. A source without a tuning file is thus expected to be YUV or RGB.
+
+`selectPaths()` gives each source one path, with a capture node that no
+other source uses:
+
+1. Sources claimed by a camera keep their path.
+2. A path of the active walk, if one ends at the source and none of its
+   capture node and pad streams is used. It needs no routing change, which
+   would reset the stream state of subdevices that other cameras share.
+3. Otherwise the first topology path through a free capture node. On the
+   routed hops of stream-aware subdevices, it takes the source stream of an
+   active route of the same sink stream if free, or else the lowest stream
+   that is free on the source pad. The streams of the sources that a GMSL
+   deserializer multiplexes on its source pad thus get distinct stream IDs,
+   which the deserializer driver maps to CSI-2 virtual channels.
+
+Paths are selected once at enumeration, and again after the HAL cameras
+register and claim the sources of their sensors, so that the other sources
+get paths around theirs. `routes(entity)` returns the routes of all the
+selected paths through a subdevice, as a routing table replaces the whole
+previous one.
 
 ### Topology generation
 
@@ -189,19 +236,20 @@ the HAL can be extended without modifying the submodule.
 ```mermaid
 flowchart TD
     parse["CameraSensorsParser::run()<br/>sensor file without MediaCtlConfig"] --> gen["generateMediaCtlConfs()"]
-    gen --> walk["MediaGraphWalker (Topology)<br/>upstream from each ISYS capture node"]
-    walk --> filter["paths ending at the sensor entity,<br/>through the CSI-2 receiver of the port"]
-    filter --> route["first path fed by the current<br/>receiver routing"]
-    route --> fmt["largest Bayer format of the sensor"]
+    gen --> find["SensorEnumerator::findForSensorName()<br/>unreserved source through the CSI-2 receiver of the port"]
+    find --> path["selected path of the source,<br/>reserved for the HAL camera"]
+    path --> fmt["largest Bayer format of the sensor"]
     fmt --> conf["MediaCtlConf per mcId:<br/>links, formats, routes, video nodes"]
 ```
 
 The sensor entity is matched like the HAL does: the sensor name up to the
 first `-`, followed by the I2C address (`ov13b10-wf` matches
-`ov13b10 1-0010`). A path that the current routing tables already feed is
-preferred, as changing the routing of a subdevice disrupts other cameras that
-share it; otherwise the first path is used and its routes are set when the
-camera starts. Routes are recorded for subdevices that support streams.
+`ov13b10 1-0010`). The path is the one the enumerator selected for the source
+(see [Source enumeration](#source-enumeration)), and the source is reserved so
+that another camera of the HAL configuration doesn't take it. For each
+subdevice that supports streams, the routes of all the selected paths through
+it are recorded, so that the routing table set when the camera starts doesn't
+drop the routes of other cameras.
 
 ### Routing
 
@@ -221,6 +269,52 @@ routes listed for it, which replace the previous table. As in the HAL
 A configuration for several cameras sharing a subdevice must therefore list
 the routes of all of them for that subdevice, as the HAL sensor files do with
 `sensorCommonConfig`.
+
+### Native cameras
+
+Sources that output YUV or RGB, such as GMSL camera modules with an on-board
+ISP or HDMI to CSI-2 bridges, need neither the PSYS nor 3A, and have no HAL
+sensor configuration or tuning. When no HAL camera claims them, they are
+registered as native cameras (`NativeCameraData`), which bypass the HAL and
+capture the source formats with the ISYS capture node of their path:
+
+- Formats: the bus formats of the source pad that map to a memory format the
+  capture node supports (`UYVY8` → `UYVY`, `RGB888_1X24` → `RGB888`...), with
+  the source frame sizes. There is no conversion or scaling.
+- One stream, with the source format and size.
+- Camera ID: the firmware node path of the source (`\_SB_.PC00.DES2.CH00...`),
+  or its entity name. Model: the entity name without the I2C address.
+- Metadata: `SensorTimestamp`.
+
+Native cameras are disabled by default, as they change the set of cameras that
+applications see. Enable them with the `pipelines.ipu7.native_cameras`
+configuration option or `LIBCAMERA_IPU7_NATIVE_CAMERAS=1`. Bayer sources
+without a HAL camera are not registered: they need a HAL sensor configuration
+with tuning.
+
+`configure()` sets up the path:
+
+```mermaid
+flowchart TD
+    links["setupLinks()<br/>links of this path (exclusive),<br/>and of the other native paths if free"] --> routing["setupRouting()<br/>routes of all the selected paths<br/>on each stream-aware subdevice"]
+    routing --> fmts["setupFormats()<br/>source to capture node"]
+    fmts --> others["prepareOtherSources()<br/>restore the formats that the routing reset,<br/>set the idle capture nodes of the other paths"]
+```
+
+Sources multiplexed on a link, as by a GMSL deserializer, belong to the same
+kernel media pipeline once one of them streams. The kernel then refuses link,
+routing and format changes on its entities (`EBUSY`), and validates all of its
+enabled links, up to the capture nodes of the other sources, when a stream
+starts (`EPIPE` on a format mismatch). The first camera configured therefore
+prepares the paths of the other native cameras: it enables their links,
+installs their routes, restores the formats of their streams that its routing
+change reset, and sets the formats of their idle capture nodes to match their
+receiver streams.
+
+The enumerator counts the streams that flow through each entity. Routing is
+not changed on an entity that streams: some drivers accept it, which breaks the
+running stream. A camera whose own route is missing on such an entity fails
+to configure.
 
 ## Camera lifecycle
 
@@ -489,3 +583,6 @@ flowchart TB
 - The iGPU IPA is a placeholder.
 - Generated topologies use the largest Bayer format of the sensor for all
   streams.
+- Native cameras have one stream, with the formats and sizes of the source.
+  A native camera configured while another one that shares its media pipeline
+  streams can only use the format already set on its path.

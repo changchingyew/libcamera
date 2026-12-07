@@ -20,7 +20,9 @@ One build supports a single IPU generation.
 | `ipu8`         | IPU8     | Nova Lake   | `config/linux/ipu8`    |
 
 The default is `ipu75xa`. The kernel side is the `intel-ipu7` ISYS/PSYS
-driver; the pipeline handler matches the `intel-ipu7` media device.
+driver; the pipeline handler matches the `intel-ipu7` media device, or the
+`intel-ipu6` one of mainline kernels that drive the IPU7.x ISYS (model
+`ipu7*`), which has no PSYS and thus supports native cameras only.
 
 Supported streams:
 
@@ -30,6 +32,41 @@ Supported streams:
 - Only HAL cameras whose sensor is present and that offer an NV12 or SGRBG10
   configuration are registered.
 
+## Native cameras
+
+Sources that output YUV or RGB, such as GMSL camera modules with an on-board
+ISP or HDMI to CSI-2 bridges, have no HAL sensor configuration or tuning. When
+no HAL camera uses them, they can be registered as native cameras, which the
+ISYS captures directly, without the PSYS or 3A:
+
+- One stream, in the formats of the source mapped to memory formats (for
+  instance `UYVY8_1X16` to `UYVY`) and at the source frame sizes, without
+  conversion or scaling.
+- Camera IDs are the firmware node paths of the sources, for instance
+  `\_SB_.PC00.DES2.CH00.SER0.CAM0`.
+- The links, routes and formats of the path to a free ISYS capture node are set
+  when the camera is configured. The streams of the cameras behind a GMSL
+  deserializer get distinct stream IDs, and thus virtual channels.
+
+Native cameras are disabled by default. Enable them in the libcamera
+configuration file:
+
+```yaml
+version: 1
+configuration:
+  pipelines:
+    ipu7:
+      native_cameras: true
+```
+
+or with `LIBCAMERA_IPU7_NATIVE_CAMERAS=1`. Bayer sources without a HAL camera
+are never registered: they need a HAL sensor configuration with tuning. The
+sources found are logged in the `IPU7Sensors` category at the `INFO` level.
+
+When cameras share a deserializer, configure them all before starting any of
+them to use formats other than the current ones: once one streams, the kernel
+refuses format changes on the paths of the others.
+
 ## Media topology
 
 The HAL sensor configuration file (`sensors/<sensor>.json`) normally describes
@@ -38,11 +75,12 @@ the links, formats, routes and video nodes from the sensor to the ISYS capture
 node. When a sensor file has no `MediaCtlConfig`, the pipeline handler
 generates it from the media graph with the libcamera `MediaGraphWalker`:
 
-- The path is found by walking the graph upstream from the ISYS capture video
-  nodes to the sensor entity, through the CSI-2 receiver of the port given in
-  `availableSensors` (e.g. `ov13b10-wf-0`) if any. A path that the current
-  routing of the subdevices already feeds is preferred; otherwise the first
-  path is used, and its routes are set when the camera starts.
+- The path is the one selected for the sensor entity by the source
+  enumeration, which walks the graph upstream from the ISYS capture video
+  nodes, through the CSI-2 receiver of the port given in `availableSensors`
+  (e.g. `ov13b10-wf-0`) if any. A path that the current routing of the
+  subdevices already feeds is preferred; otherwise the first path through a
+  free capture node is used, and its routes are set when the camera starts.
 - The sensor runs at its largest Bayer format, which is also the ISYS output.
 - The configuration enables the links of the path, sets the format on the
   sensor source pad and on every subdevice sink pad, sets the routes of the
@@ -67,7 +105,9 @@ EdgeMode, Tonemap and JPEG application segment controls.
 | `Frames.*`, `ZslCapture.*`   | Request and buffer tracking, ZSL                      |
 | `PrivacyControl.*`, `HwPrivacyControl.*`, `MakerNoteBuilder.*` | Privacy mode, maker note |
 | `hal/`                       | libcamera variants of HAL files (take precedence over the submodule) |
+| `SensorEnumerator.*`         | Sources of the media graph, their classification and paths to capture nodes |
 | `MediaCtlConfGenerator.cpp`  | MediaCtlConfig generated from the media graph for sensor files without one |
+| `NativeCamera.*`             | Native cameras: YUV and RGB sources captured by the ISYS directly |
 | `ipa/`                       | IPA client: CcaClient (IntelCca over IPC), IPA client threads, shared memory |
 | `ipu7-camera-hal/`           | Submodule: Intel IPU7 camera HAL, used unmodified     |
 | `../../../ipa/ipu7/`         | IPA modules `ipa_ipu7` and `ipa_ipu7_igpu`            |
@@ -148,13 +188,18 @@ cam -c1 -C100 -c2 -C100
 gst-launch-1.0 libcamerasrc camera-name=camera0 ! video/x-raw,format=NV12,width=1280,height=960 ! videoconvert ! autovideosink
 ```
 
-Cameras are named `cameraN` after the HAL camera id.
+HAL cameras are named `cameraN` after the HAL camera id.
+
+```sh
+# Native cameras: two GMSL cameras capturing UYVY together
+LIBCAMERA_IPU7_NATIVE_CAMERAS=1 cam -c1 -C150 -c2 -C150
+```
 
 Logging:
 
 | Variable               | Effect                                                    |
 | ---------------------- | --------------------------------------------------------- |
-| `LIBCAMERA_LOG_LEVELS` | libcamera categories, e.g. `IPU7:DEBUG,IPAIPU:DEBUG`        |
+| `LIBCAMERA_LOG_LEVELS` | libcamera categories, e.g. `IPU7:DEBUG,IPAIPU:DEBUG`; `IPU7Sensors` and `IPU7Native` for source enumeration and native cameras |
 | `cameraDebug`          | HAL log level bitmask (`CamHAL[...]` lines)                |
 | `logSink=terminal`     | Send HAL logs to the terminal                             |
 | `CAMERA_CFG_PATH`      | HAL configuration directory, with a trailing `/` (default `<sysconfdir>/camera/<ver>/`) |
