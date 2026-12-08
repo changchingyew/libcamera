@@ -43,7 +43,9 @@ ISYS captures directly, without the PSYS or 3A:
   instance `UYVY8_1X16` to `UYVY`) and at the source frame sizes, without
   conversion or scaling.
 - Camera IDs are the firmware node paths of the sources, for instance
-  `\_SB_.PC00.DES2.CH00.SER0.CAM0`.
+  `\_SB_.PC00.DES2.CH00.SER0.CAM0`. Sources of one device, such as the depth
+  and colour sensors of a RealSense D4xx module, get the second word of their
+  entity name appended: `\_SB_.PC00.DES0.CH01.SER1.CAM1/depth`.
 - The links, routes and formats of the path to a free ISYS capture node are set
   when the camera is configured. The streams of the cameras behind a GMSL
   deserializer get distinct stream IDs, and thus virtual channels.

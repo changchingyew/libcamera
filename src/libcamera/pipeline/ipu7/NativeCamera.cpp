@@ -198,14 +198,40 @@ int NativeCameraData::init()
 
 /*
  * Name the camera like CameraSensor does: by the firmware node of the source,
- * which is stable, or else by its entity name.
+ * which is stable, or else by its entity name. When several sources share a
+ * device, such as the depth and colour sensors of a depth camera module, the
+ * first word after the model in the entity name tells them apart.
  */
 std::string NativeCameraData::id() const
 {
 	V4L2Subdevice *sd = enumerator_->subdev(sourceEntity_);
 	std::string id = sd ? sysfs::firmwareNodePath(sd->devicePath()) : std::string();
+	if (id.empty())
+		return sourceEntity_->name();
 
-	return id.empty() ? sourceEntity_->name() : id;
+	bool shared = std::any_of(enumerator_->sources().begin(),
+				  enumerator_->sources().end(),
+				  [&](const auto &source) {
+					  if (source->entity == sourceEntity_ ||
+					      !source->isNative())
+						  return false;
+					  V4L2Subdevice *other = enumerator_->subdev(source->entity);
+					  return other && other->devicePath() == sd->devicePath();
+				  });
+	if (!shared)
+		return id;
+
+	/* "D4XX depth 7-0010" -> "depth" */
+	const std::string &name = sourceEntity_->name();
+	size_t begin = name.find(' ');
+	size_t end = begin == std::string::npos ? begin : name.find(' ', begin + 1);
+	std::string suffix = begin == std::string::npos
+				     ? name
+				     : name.substr(begin + 1, end == std::string::npos
+								      ? std::string::npos
+								      : end - begin - 1);
+
+	return id + "/" + suffix;
 }
 
 /*
