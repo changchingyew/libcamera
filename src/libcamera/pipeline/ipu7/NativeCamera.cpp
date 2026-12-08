@@ -12,6 +12,7 @@
 #include <set>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysmacros.h>
 
 #include <linux/media-bus-format.h>
 #include <linux/media.h>
@@ -192,6 +193,16 @@ int NativeCameraData::init()
 	std::string model = sourceEntity_->name();
 	model = model.substr(0, model.find(' '));
 	properties_.set(properties::Model, model);
+
+	/*
+	 * The camera uses one of the many capture nodes of the ISYS. Report
+	 * only that one, so that the V4L2 adaptation layer maps each capture
+	 * node to its own camera.
+	 */
+	const MediaEntity *captureNode = path_.front().entity;
+	properties_.set(properties::SystemDevices,
+			{ static_cast<int64_t>(makedev(captureNode->deviceMajor(),
+						       captureNode->deviceMinor())) });
 
 	return 0;
 }
