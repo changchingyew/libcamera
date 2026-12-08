@@ -689,11 +689,15 @@ void PipelineHandler::registerCamera(std::shared_ptr<Camera> camera)
 {
 	cameras_.push_back(camera);
 
-	if (mediaDevices_.empty()) {
-		/*
-		 * For virtual devices with no MediaDevice, there are no system
-		 * devices to register.
-		 */
+	/*
+	 * For virtual devices with no MediaDevice, there are no system devices
+	 * to register. Pipeline handlers that know which video nodes a camera
+	 * uses, among those of a media device shared by several cameras, set
+	 * the SystemDevices property themselves.
+	 */
+	Camera::Private *data = camera->_d();
+	if (mediaDevices_.empty() ||
+	    data->properties_.contains(properties::SystemDevices.id())) {
 		manager_->_d()->addCamera(std::move(camera));
 		return;
 	}
@@ -718,7 +722,6 @@ void PipelineHandler::registerCamera(std::shared_ptr<Camera> camera)
 	 * Store the associated devices as a property of the camera to allow
 	 * systems to identify which devices are managed by libcamera.
 	 */
-	Camera::Private *data = camera->_d();
 	data->properties_.set(properties::SystemDevices, devnums);
 
 	manager_->_d()->addCamera(std::move(camera));
