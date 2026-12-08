@@ -418,25 +418,46 @@ V4L2Subdevice::Routing SensorEnumerator::routes(const MediaEntity *entity) const
  * streams: the kernel includes every entity routed through a shared
  * subdevice, such as a GMSL deserializer, in the started media pipeline, and
  * drivers refuse format changes on those.
+ *
+ * On failure, the pads already changed get their previous formats back, as a
+ * path left with different formats on the two ends of a link would make the
+ * start of any stream that shares subdevices with it fail link validation.
  */
 int SensorEnumerator::applyFormat(const MediaGraphWalker::Path &path,
 				  V4L2SubdeviceFormat *format)
 {
 	V4L2SubdeviceFormat &fmt = *format;
 
+	struct Change {
+		V4L2Subdevice *sd;
+		V4L2Subdevice::Stream stream;
+		V4L2SubdeviceFormat previous;
+	};
+	std::vector<Change> changes;
+
+	auto rollback = [&](int ret) {
+		for (Change &change : changes) {
+			if (change.sd->setFormat(change.stream, &change.previous) < 0)
+				LOG(IPU7Sensors, Warning)
+					<< "Failed to restore " << change.previous
+					<< " on " << change.sd->entity()->name();
+		}
+		return ret;
+	};
+
 	for (size_t i = path.size() - 1; i > 0; --i) {
 		const PipelineNode &node = path[i];
 		V4L2Subdevice *sd = subdev(node.entity);
 		if (!sd)
-			return -ENODEV;
+			return rollback(-ENODEV);
 
 		const V4L2Subdevice::Stream stream{ node.pad, node.stream };
 		const bool routedSource = i < path.size() - 1 &&
 					  SensorEnumerator::isEntityHop(path, i);
 
 		V4L2SubdeviceFormat current{};
-		if (sd->getFormat(stream, &current) == 0 &&
-		    current.code == fmt.code && current.size == fmt.size)
+		bool known = sd->getFormat(stream, &current) == 0;
+		if (known && current.code == fmt.code && current.size == fmt.size)
 			continue;
 
 		V4L2SubdeviceFormat request = fmt;
@@ -450,20 +471,23 @@ int SensorEnumerator::applyFormat(const MediaGraphWalker::Path &path,
 		if (ret < 0) {
 			LOG(IPU7Sensors, Error)
 				<< "Failed to set " << fmt << " on " << node;
-			return ret;
+			return rollback(ret);
 		}
+
+		if (known && current.code)
+			changes.push_back({ sd, stream, current });
 
 		if (request.code != fmt.code || request.size != fmt.size) {
 			if (i != path.size() - 1) {
 				LOG(IPU7Sensors, Error)
 					<< node << " doesn't accept " << fmt
 					<< ", got " << request;
-				return -EINVAL;
+				return rollback(-EINVAL);
 			}
 
 			/* The source may adjust the size. */
 			if (request.code != fmt.code)
-				return -EINVAL;
+				return rollback(-EINVAL);
 			fmt = request;
 		}
 	}
