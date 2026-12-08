@@ -284,13 +284,21 @@ int CamApp::run()
 	}
 
 	/* 4. Start capture. */
-	for (const auto &session : sessions) {
+	for (auto it = sessions.begin(); it != sessions.end(); ++it) {
+		const auto &session = *it;
 		if (!session->options().isSet(OptCapture))
 			continue;
 
 		ret = session->start();
 		if (ret) {
 			std::cout << "Failed to start camera session" << std::endl;
+
+			/* Stop the sessions already started before releasing them. */
+			for (auto started = sessions.begin(); started != it; ++started) {
+				if ((*started)->options().isSet(OptCapture))
+					(*started)->stop();
+			}
+
 			return ret;
 		}
 
