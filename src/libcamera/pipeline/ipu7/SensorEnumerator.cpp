@@ -163,7 +163,8 @@ SensorEnumerator::BusFormat SensorEnumerator::classify(Source *source)
 	return BusFormat::Unknown;
 }
 
-int SensorEnumerator::enumerate(MediaDevice *media)
+int SensorEnumerator::enumerate(MediaDevice *media,
+				const std::vector<std::string> &ignored)
 {
 	media_ = media;
 	sources_.clear();
@@ -214,6 +215,27 @@ int SensorEnumerator::enumerate(MediaDevice *media)
 				activePaths_.push_back(std::move(path));
 		}
 	}
+
+	/*
+	 * Drop the ignored sources, such as the IMU of a depth camera module
+	 * behind the same mux as its image sources, so that no path, route or
+	 * link is set up for them. Names match whole words from the start.
+	 */
+	auto isIgnored = [&](const std::unique_ptr<Source> &source) {
+		const std::string &name = source->entity->name();
+		bool skip = std::any_of(ignored.begin(), ignored.end(),
+					[&](const std::string &prefix) {
+						return !prefix.empty() &&
+						       name.compare(0, prefix.size(), prefix) == 0 &&
+						       (name.size() == prefix.size() ||
+							name[prefix.size()] == ' ');
+					});
+		if (skip)
+			LOG(IPU7Sensors, Info) << "Ignoring source '" << name << "'";
+		return skip;
+	};
+	sources_.erase(std::remove_if(sources_.begin(), sources_.end(), isIgnored),
+		       sources_.end());
 
 	for (std::unique_ptr<Source> &source : sources_)
 		source->busFormat = classify(source.get());

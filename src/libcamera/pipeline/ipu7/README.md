@@ -63,9 +63,22 @@ or with `LIBCAMERA_IPU7_NATIVE_CAMERAS=1`. Bayer sources without a HAL camera
 are never registered: they need a HAL sensor configuration with tuning. The
 sources found are logged in the `IPU7Sensors` category at the `INFO` level.
 
+Sources that must not be used are left out of the enumeration with
+`ignored_sources` (or `LIBCAMERA_IPU7_IGNORED_SOURCES`, comma separated),
+matched by the leading words of their entity names. No routes or links are set
+for them. For instance, on a RealSense D457 the IMU stream, which wedges the
+module when streamed with the image streams, and the IR stream, which has no
+supported format yet:
+
+```sh
+LIBCAMERA_IPU7_NATIVE_CAMERAS=1 LIBCAMERA_IPU7_IGNORED_SOURCES="D4XX ir,D4XX imu" cam -l
+```
+
 When cameras share a deserializer, configure them all before starting any of
 them to use formats other than the current ones: once one streams, the kernel
-refuses format changes on the paths of the others.
+refuses format changes on the paths of the others. `cam` configures and starts
+its cameras one after the other, so with several cameras it only works when
+the formats of the cameras started later don't change the shared pads.
 
 ## Media topology
 

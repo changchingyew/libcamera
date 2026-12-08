@@ -1726,10 +1726,12 @@ bool PipelineHandlerIPU7::match(DeviceEnumerator* enumerator) {
      * configuration, so that the topology generator and the native cameras
      * share the paths selected for them.
      */
-    mSensorEnumerator.enumerate(isysDev.get());
+    const GlobalConfiguration& configuration = cameraManager()->_d()->configuration();
+    mSensorEnumerator.enumerate(
+        isysDev.get(), configuration.listOption({ "pipelines", "ipu7", "ignored_sources" })
+                           .value_or(std::vector<std::string>{}));
     icamera::MediaControl::getInstance()->setSensorEnumerator(&mSensorEnumerator);
 
-    const GlobalConfiguration& configuration = cameraManager()->_d()->configuration();
     mNativeCamerasEnabled =
         configuration.option<bool>({ "pipelines", "ipu7", "native_cameras" }).value_or(false);
 

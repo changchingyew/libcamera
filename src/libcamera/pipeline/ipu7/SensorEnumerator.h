@@ -57,7 +57,7 @@ public:
 	SensorEnumerator();
 	~SensorEnumerator();
 
-	int enumerate(MediaDevice *media);
+	int enumerate(MediaDevice *media, const std::vector<std::string> &ignored = {});
 	void selectPaths(const std::set<const MediaEntity *> &reservedNodes = {});
 
 	MediaDevice *media() const { return media_; }

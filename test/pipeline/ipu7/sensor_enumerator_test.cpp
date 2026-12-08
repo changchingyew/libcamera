@@ -231,6 +231,15 @@ class SensorEnumeratorTest : public MediaDeviceTest
 			return TestFail;
 		}
 
+		/* Ignored sources match whole words from the start of the name. */
+		SensorEnumerator filtered;
+		ret = filtered.enumerate(media_.get(), { "Sensor B", "Senso", "RGB/YUV" });
+		if (ret != 1 || filtered.find(media_->getEntityByName("Sensor B")) ||
+		    !filtered.find(media_->getEntityByName("Sensor A"))) {
+			cerr << "Ignored sources not dropped, " << ret << " sources" << endl;
+			return TestFail;
+		}
+
 		return TestPass;
 	}
 

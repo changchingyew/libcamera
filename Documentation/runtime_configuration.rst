@@ -43,6 +43,8 @@ file structure:
       - ... # pipeline name
     pipelines:
       ipu7:
+        ignored_sources:
+          - ... # source entity name or leading words of it
         native_cameras: # true/false
       simple:
         supported_devices:
@@ -126,6 +128,15 @@ LIBCAMERA_IPA_PROXY_PATH, ipa.proxy_paths
    Define custom full path for a proxy worker for a given executable name.
 
    Example value: ``${HOME}/.libcamera/proxy/worker:/opt/libcamera/vendor/proxy/worker``
+
+LIBCAMERA_IPU7_IGNORED_SOURCES, pipelines.ipu7.ignored_sources
+   Define a list of media graph sources of the IPU7 ISYS to ignore, such as
+   the IMU of a depth camera module. A source is ignored when its entity name
+   starts with one of the whole words of an entry. No camera is registered for
+   ignored sources, and their routes and links are never set. When defined in
+   the environment, entries are separated by commas.
+
+   Example value: ``D4XX ir,D4XX imu``
 
 LIBCAMERA_IPU7_NATIVE_CAMERAS, pipelines.ipu7.native_cameras
    When set to a non-empty string, register the YUV and RGB sources attached
