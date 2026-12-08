@@ -284,7 +284,13 @@ NativeCameraData::generateConfiguration(std::span<const StreamRole> roles)
 	StreamConfiguration cfg{ StreamFormats{ streamFormats } };
 	const auto &[pixelFormat, format] = *formats_.begin();
 	cfg.pixelFormat = pixelFormat;
-	cfg.size = format.sizes.back().max;
+	/* Drivers don't necessarily list their sizes in increasing order. */
+	auto largest = std::max_element(format.sizes.begin(), format.sizes.end(),
+					[](const SizeRange &a, const SizeRange &b) {
+						return a.max.width * a.max.height <
+						       b.max.width * b.max.height;
+					});
+	cfg.size = largest->max;
 	cfg.bufferCount = kDefaultBufferCount;
 	config->addConfiguration(cfg);
 
