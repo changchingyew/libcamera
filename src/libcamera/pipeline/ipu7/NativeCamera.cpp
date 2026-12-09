@@ -516,8 +516,17 @@ void NativeCameraData::prepareOtherSources(const std::set<const MediaEntity *> &
 	}
 }
 
+static void prepareCaptureNodeOf(SensorEnumerator *enumerator,
+				 const SensorEnumerator::Source &source);
+
 /* Set the capture node format of \a source to match its receiver stream. */
 void NativeCameraData::prepareCaptureNode(const SensorEnumerator::Source &source)
+{
+	prepareCaptureNodeOf(enumerator_, source);
+}
+
+static void prepareCaptureNodeOf(SensorEnumerator *enumerator,
+				 const SensorEnumerator::Source &source)
 {
 	const MediaGraphWalker::Path &path = source.path;
 	const MediaPad *sinkPad = path[0].entity->getPadByIndex(path[0].pad);
@@ -530,7 +539,7 @@ void NativeCameraData::prepareCaptureNode(const SensorEnumerator::Source &source
 	if (!enabled)
 		return;
 
-	V4L2Subdevice *receiver = enumerator_->subdev(path[1].entity);
+	V4L2Subdevice *receiver = enumerator->subdev(path[1].entity);
 	V4L2SubdeviceFormat fmt{};
 	if (!receiver || receiver->getFormat({ path[1].pad, path[1].stream }, &fmt) < 0)
 		return;
@@ -555,6 +564,33 @@ void NativeCameraData::prepareCaptureNode(const SensorEnumerator::Source &source
 		LOG(IPU7Native, Debug)
 			<< "Prepared " << video.deviceNode() << " with " << captureFormat
 			<< " for " << source.entity->name();
+}
+
+/*
+ * Prepare the native sources for a camera that isn't native, typically a HAL
+ * camera, sharing their multiplexed links: once that camera streams, the links
+ * and the capture node formats of its media pipeline can't be changed. Enable
+ * the links of the paths of the native sources when this doesn't disturb links
+ * in use, and match their capture node formats to their receiver streams, which
+ * starting the stream validates.
+ */
+void prepareNativeSources(SensorEnumerator *enumerator)
+{
+	for (const auto &source : enumerator->sources()) {
+		if (!source->hasPath() || !source->isNative() || source->reserved ||
+		    enumerator->isStreaming(source->captureNode()))
+			continue;
+
+		int ret = SensorEnumerator::enablePath(source->path, false);
+		if (ret < 0) {
+			LOG(IPU7Native, Debug)
+				<< "Links of " << pathToString(source->path)
+				<< " left as they are: " << strerror(-ret);
+			continue;
+		}
+
+		prepareCaptureNodeOf(enumerator, *source);
+	}
 }
 
 int NativeCameraData::configure(CameraConfiguration *config)

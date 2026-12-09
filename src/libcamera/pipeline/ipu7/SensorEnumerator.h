@@ -109,4 +109,7 @@ private:
 
 std::string pathToString(const MediaGraphWalker::Path &path);
 
+/* Implemented with the native cameras, in NativeCamera.cpp. */
+void prepareNativeSources(SensorEnumerator *enumerator);
+
 } /* namespace libcamera */

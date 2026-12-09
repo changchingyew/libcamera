@@ -29,6 +29,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <set>
 #include <string>
 #include <vector>
 #include "libcamera/internal/device_enumerator.h"
@@ -301,7 +302,10 @@ class MediaControl {
     libcamera::MediaEntity* getEntityByName(const char* name);
 
     int setupLink(McLink &link);
-    int setRouting(int cameraId, MediaCtlConf* mc, bool enableRouting);
+    int setRouting(int cameraId, MediaCtlConf* mc, bool enableRouting,
+                   std::set<std::string>* rerouted = nullptr);
+    void restoreOtherSources(int cameraId, MediaCtlConf* mc,
+                             const std::set<std::string>& rerouted);
 
     // set up MediaCtlConf info.
     void setMediaMcCtl(int cameraId, std::vector<McCtl> ctls);

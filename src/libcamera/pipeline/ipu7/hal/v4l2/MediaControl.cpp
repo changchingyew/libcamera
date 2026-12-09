@@ -29,8 +29,11 @@
 #include <string>
 #include <vector>
 
+#include "libcamera/internal/v4l2_subdevice.h"
+
 #include "ParamDataType.h"
 #include "PlatformData.h"
+#include "SensorEnumerator.h"
 #include "SysCall.h"
 #include "V4l2DeviceFactory.h"
 #include "iutils/CameraLog.h"
@@ -287,7 +290,8 @@ int MediaControl::setSelection(int cameraId, const McFormat* format, int targetW
  * on the same CSI-2 receiver) depend on, so it is skipped when the current
  * routing table already matches.
  */
-int MediaControl::setRouting(int cameraId, MediaCtlConf* mc, bool enableRouting) {
+int MediaControl::setRouting(int cameraId, MediaCtlConf* mc, bool enableRouting,
+                             std::set<std::string>* rerouted) {
     LOG1("<id%d> %s", cameraId, __func__);
 
     for (auto& routing : mc->routings) {
@@ -336,9 +340,53 @@ int MediaControl::setRouting(int cameraId, MediaCtlConf* mc, bool enableRouting)
         CheckAndLogError(ret != 0, ret, "Failed to set the routing of %s: %d",
                          routing.first.c_str(), ret);
         LOGI("<id%d> set %zu route(s) on %s", cameraId, routes.size(), routing.first.c_str());
+        if (rerouted) rerouted->insert(routing.first);
     }
 
     return OK;
+}
+
+/*
+ * Starting a stream validates all the enabled links of its media pipeline, including the
+ * streams of the other sources that share a multiplexed link (e.g. another GMSL camera on
+ * the same deserializer). Setting the routing of a subdevice resets the formats of all its
+ * streams, and a previous configuration may have left them reset. Restore the formats of
+ * the other sources routed through the subdevices that this configuration routes from the
+ * current format of each source, as the native cameras do.
+ */
+void MediaControl::restoreOtherSources(int cameraId, MediaCtlConf* mc,
+                                       const std::set<std::string>& rerouted) {
+    if (!mSensorEnumerator) return;
+
+    std::set<std::string> routed = rerouted;
+    for (const auto& routing : mc->routings)
+        if (!routing.second.empty()) routed.insert(routing.first);
+    if (routed.empty()) return;
+
+    std::set<std::string> own;
+    for (const auto& fmt : mc->formats) own.insert(fmt.entityName);
+
+    for (const auto& source : mSensorEnumerator->sources()) {
+        if (!source->hasPath() || own.count(source->entity->name())) continue;
+
+        const libcamera::MediaGraphWalker::Path& path = source->path;
+        bool affected = std::any_of(path.begin(), path.end(), [&](const auto& node) {
+            return routed.count(node.entity->name()) > 0;
+        });
+        if (!affected) continue;
+
+        libcamera::V4L2Subdevice* sd = mSensorEnumerator->subdev(source->entity);
+        libcamera::V4L2SubdeviceFormat fmt{};
+        if (!sd || sd->getFormat({ path.back().pad, path.back().stream }, &fmt) < 0) continue;
+
+        int ret = mSensorEnumerator->applyFormat(path, &fmt);
+        if (ret < 0)
+            LOGW("<id%d> failed to restore the format of %s: %d", cameraId,
+                 source->entity->name().c_str(), ret);
+        else
+            LOGI("<id%d> restored the format of %s (%s)", cameraId,
+                 source->entity->name().c_str(), fmt.toString().c_str());
+    }
 }
 
 int MediaControl::mediaCtlSetup(int cameraId, MediaCtlConf* mc, int width, int height, int field) {
@@ -347,8 +395,10 @@ int MediaControl::mediaCtlSetup(int cameraId, MediaCtlConf* mc, int width, int h
     setMediaMcCtl(cameraId, mc->ctls);
 
     /* Routing first: setting it resets the formats of the subdevice. */
-    int ret = setRouting(cameraId, mc, true);
+    std::set<std::string> rerouted;
+    int ret = setRouting(cameraId, mc, true, &rerouted);
     CheckAndLogError(ret != OK, ret, "set MediaCtlConf routing failed: ret = %d", ret);
+    restoreOtherSources(cameraId, mc, rerouted);
 
     /* Set format & selection in format Configuration */
     for (auto& fmt : mc->formats) {
@@ -362,6 +412,12 @@ int MediaControl::mediaCtlSetup(int cameraId, MediaCtlConf* mc, int width, int h
     /* Set link in format Configuration */
     ret = setMediaMcLink(mc->links);
     CheckAndLogError(ret != OK, ret, "set MediaCtlConf McLink failed: ret = %d", ret);
+
+    /*
+     * Links can't change once this camera streams: prepare the native cameras that share
+     * its media pipeline (e.g. a YUV GMSL camera on the same deserializer).
+     */
+    if (mSensorEnumerator) libcamera::prepareNativeSources(mSensorEnumerator);
 
     return OK;
 }
