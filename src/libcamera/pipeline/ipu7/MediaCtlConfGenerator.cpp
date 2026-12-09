@@ -79,6 +79,14 @@ int generateMediaCtlConfs(MediaControl *mc, const std::string &sinkEntityName,
 	 */
 	SensorEnumerator::Source *source =
 		enumerator->findForSensorName(sensorName, sinkEntityName);
+	/*
+	 * GMSL configurations are named <model>_acpi-<n> (e.g. ar0234_acpi-1),
+	 * while the sensor entity is named after the model: retry with it.
+	 */
+	if (!source && sensorName.find('_') != std::string::npos) {
+		sensorName = sensorName.substr(0, sensorName.find('_'));
+		source = enumerator->findForSensorName(sensorName, sinkEntityName);
+	}
 	if (!source) {
 		LOG(IPU7Topology, Warning)
 			<< "No path from sensor " << sensorName
