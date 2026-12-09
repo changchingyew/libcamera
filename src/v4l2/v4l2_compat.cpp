@@ -45,6 +45,11 @@ bool needs_mode(int flags)
 
 extern "C" {
 
+LIBCAMERA_PUBLIC CameraManager *libcamera_v4l2_camera_manager()
+{
+	return V4L2CompatManager::instance()->cameraManager();
+}
+
 LIBCAMERA_PUBLIC int open(const char *path, int oflag, ...)
 {
 	mode_t mode = 0;

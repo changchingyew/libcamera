@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <libcamera/base/log.h>
+#include <libcamera/base/thread.h>
 #include <libcamera/base/utils.h>
 
 #include <libcamera/camera.h>
@@ -92,6 +93,13 @@ V4L2CompatManager *V4L2CompatManager::instance()
 	return &instance;
 }
 
+CameraManager *V4L2CompatManager::cameraManager()
+{
+	if (!cm_ && start() < 0)
+		return nullptr;
+	return cm_.get();
+}
+
 std::shared_ptr<V4L2CameraFile> V4L2CompatManager::cameraFile(int fd)
 {
 	auto file = files_.find(fd);
@@ -135,7 +143,7 @@ int V4L2CompatManager::getCameraIndex(int fd)
 		 */
 		for (const int64_t dev : devices) {
 			if (dev == static_cast<int64_t>(devnum))
-				return index;
+				return camera->thread() == Thread::current() ? -1 : index;
 		}
 	}
 

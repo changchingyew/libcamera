@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <deque>
 #include <linux/videodev2.h>
 #include <map>
 #include <memory>
@@ -81,7 +82,6 @@ private:
 
 	libcamera::StreamConfiguration streamConfig_;
 	unsigned int bufferCount_;
-	unsigned int currentBuf_;
 	unsigned int sizeimage_;
 
 	struct v4l2_capability capabilities_;
@@ -89,6 +89,7 @@ private:
 	struct v4l2_fract v4l2TimePerFrame_;
 
 	std::vector<struct v4l2_buffer> buffers_;
+	std::deque<unsigned int> completedBuffers_;
 	std::map<void *, unsigned int> mmaps_;
 
 	std::set<V4L2CameraFile *> files_;

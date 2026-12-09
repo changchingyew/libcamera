@@ -41,7 +41,7 @@ LOG_DECLARE_CATEGORY(V4L2Compat)
 
 V4L2CameraProxy::V4L2CameraProxy(unsigned int index,
 				 std::shared_ptr<Camera> camera)
-	: refcount_(0), index_(index), bufferCount_(0), currentBuf_(0),
+	: refcount_(0), index_(index), bufferCount_(0),
 	  vcam_(std::make_unique<V4L2Camera>(camera)), owner_(nullptr)
 {
 	querycap(camera);
@@ -267,6 +267,8 @@ void V4L2CameraProxy::updateBuffers()
 		default:
 			break;
 		}
+		if (buf.flags & V4L2_BUF_FLAG_DONE)
+			completedBuffers_.push_back(buffer.index_);
 	}
 }
 
@@ -494,6 +496,7 @@ void V4L2CameraProxy::freeBuffers()
 {
 	vcam_->freeBuffers();
 	buffers_.clear();
+	completedBuffers_.clear();
 	bufferCount_ = 0;
 }
 
@@ -692,7 +695,11 @@ int V4L2CameraProxy::vidioc_dqbuf(V4L2CameraFile *file, struct v4l2_buffer *arg,
 
 	updateBuffers();
 
-	struct v4l2_buffer &buf = buffers_[currentBuf_];
+	if (completedBuffers_.empty())
+		return -EAGAIN;
+
+	struct v4l2_buffer &buf = buffers_[completedBuffers_.front()];
+	completedBuffers_.pop_front();
 
 	buf.flags &= ~(V4L2_BUF_FLAG_QUEUED | V4L2_BUF_FLAG_DONE);
 	buf.length = sizeimage_;
@@ -703,8 +710,6 @@ int V4L2CameraProxy::vidioc_dqbuf(V4L2CameraFile *file, struct v4l2_buffer *arg,
 	 * calls will not return it, as implemented in videobuf2.
 	 */
 	buf.flags &= ~V4L2_BUF_FLAG_ERROR;
-
-	currentBuf_ = (currentBuf_ + 1) % bufferCount_;
 
 	uint64_t data;
 	int ret = ::read(file->efd(), &data, sizeof(data));
@@ -761,8 +766,6 @@ int V4L2CameraProxy::vidioc_streamon(V4L2CameraFile *file, int *arg)
 	if (vcam_->isRunning())
 		return 0;
 
-	currentBuf_ = 0;
-
 	return vcam_->streamOn();
 }
 
@@ -781,6 +784,7 @@ int V4L2CameraProxy::vidioc_streamoff(V4L2CameraFile *file, int *arg)
 		return -EBUSY;
 
 	int ret = vcam_->streamOff();
+	completedBuffers_.clear();
 
 	for (struct v4l2_buffer &buf : buffers_)
 		buf.flags &= ~(V4L2_BUF_FLAG_QUEUED | V4L2_BUF_FLAG_DONE |

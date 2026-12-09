@@ -40,6 +40,7 @@ public:
 	};
 
 	static V4L2CompatManager *instance();
+	libcamera::CameraManager *cameraManager();
 
 	const FileOperations &fops() const { return fops_; }
 
@@ -69,3 +70,5 @@ private:
 	std::map<int, std::shared_ptr<V4L2CameraFile>> files_;
 	std::map<void *, std::shared_ptr<V4L2CameraFile>> mmaps_;
 };
+
+extern "C" libcamera::CameraManager *libcamera_v4l2_camera_manager();
