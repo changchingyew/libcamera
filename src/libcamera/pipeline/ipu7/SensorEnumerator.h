@@ -77,6 +77,7 @@ public:
 	bool isStreaming(const MediaEntity *entity) const;
 
 	static bool isEntityHop(const MediaGraphWalker::Path &path, size_t i);
+	static int enablePath(const MediaGraphWalker::Path &path, bool exclusive);
 	static const char *busFormatName(BusFormat format);
 
 private:

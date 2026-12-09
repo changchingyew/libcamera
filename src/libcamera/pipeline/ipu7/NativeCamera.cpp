@@ -312,58 +312,6 @@ NativeCameraData::generateConfiguration(std::span<const StreamRole> roles)
 }
 
 /*
- * Enable the links of the path. When \a exclusive is set, other links to the
- * same sink pads are disabled, otherwise a link whose sink pad already has
- * another mutable link enabled is left alone.
- */
-static int enablePath(const MediaGraphWalker::Path &path, bool exclusive)
-{
-	for (size_t i = 0; i + 1 < path.size(); ++i) {
-		if (SensorEnumerator::isEntityHop(path, i))
-			continue;
-
-		const PipelineNode &sink = path[i];
-		const PipelineNode &source = path[i + 1];
-		const MediaPad *sinkPad = sink.entity->getPadByIndex(sink.pad);
-
-		MediaLink *link = nullptr;
-		for (MediaLink *l : sinkPad->links()) {
-			if (l->source()->entity() == source.entity &&
-			    l->source()->index() == source.pad)
-				link = l;
-		}
-
-		if (!link)
-			return -ENOLINK;
-
-		if (link->flags() & MEDIA_LNK_FL_ENABLED)
-			continue;
-
-		for (MediaLink *l : sinkPad->links()) {
-			if (l == link || !(l->flags() & MEDIA_LNK_FL_ENABLED) ||
-			    (l->flags() & MEDIA_LNK_FL_IMMUTABLE))
-				continue;
-
-			if (!exclusive)
-				return -EBUSY;
-
-			int ret = l->setEnabled(false);
-			if (ret < 0)
-				return ret;
-		}
-
-		int ret = link->setEnabled(true);
-		if (ret < 0) {
-			LOG(IPU7Native, Debug)
-				<< "Failed to enable the link " << source << " -> " << sink;
-			return ret;
-		}
-	}
-
-	return 0;
-}
-
-/*
  * Enable the links of the path, disabling others to the same sink pads.
  *
  * Links can't be changed on the entities of a started media pipeline, which
@@ -373,7 +321,7 @@ static int enablePath(const MediaGraphWalker::Path &path, bool exclusive)
  */
 int NativeCameraData::setupLinks()
 {
-	int ret = enablePath(path_, true);
+	int ret = SensorEnumerator::enablePath(path_, true);
 	if (ret < 0) {
 		LOG(IPU7Native, Error)
 			<< "Failed to enable the links of " << pathToString(path_)
@@ -386,7 +334,7 @@ int NativeCameraData::setupLinks()
 		    !source->isNative() || source->reserved)
 			continue;
 
-		ret = enablePath(source->path, false);
+		ret = SensorEnumerator::enablePath(source->path, false);
 		if (ret < 0)
 			LOG(IPU7Native, Debug)
 				<< "Links of " << pathToString(source->path)
