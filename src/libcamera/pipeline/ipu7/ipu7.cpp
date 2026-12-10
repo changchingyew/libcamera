@@ -19,6 +19,8 @@
 #include <optional>
 #include <vector>
 
+#include <sys/sysmacros.h>
+
 #include <queue>
 
 #include <libcamera/base/log.h>
@@ -97,6 +99,7 @@ class IPU7CameraData : public Camera::Private, public icamera::EventListener {
     ~IPU7CameraData();
 
     void initializeCapabilities();
+    void setSystemDevice(const MediaEntity* captureNode);
     std::vector<SizeRange> availableStreamSizes(const PixelFormat &pixelFormat) const;
 
     void start(const ControlList* controls);
@@ -400,6 +403,12 @@ void IPU7CameraData::initializeCapabilities() {
     controlInfo_ = ControlInfoMap(std::move(controls), controls::controls);
 }
 
+void IPU7CameraData::setSystemDevice(const MediaEntity* captureNode) {
+    properties_.set(properties::SystemDevices,
+                    { static_cast<int64_t>(
+                        makedev(captureNode->deviceMajor(), captureNode->deviceMinor())) });
+}
+
 void IPU7CameraData::start(const ControlList* controls) {
     mActiveControls = ControlList(controls::controls);
     {
@@ -418,8 +427,8 @@ void IPU7CameraData::start(const ControlList* controls) {
      */
     auto fdl = controlInfo_.find(&controls::FrameDurationLimits);
     if (fdl != controlInfo_.end()) {
-        const int64_t def = fdl->second.def().get<int64_t>();
-        mActiveControls.set(controls::FrameDurationLimits, { def, def });
+        const auto def = fdl->second.def().get<std::span<const int64_t, 2>>();
+        mActiveControls.set(controls::FrameDurationLimits, { def[0], def[1] });
     }
 
     if (controls) updateActiveControls(*controls);
@@ -1831,6 +1840,15 @@ int PipelineHandlerIPU7::registerCameras() {
         std::unique_ptr<IPU7CameraData> data = std::make_unique<IPU7CameraData>(this, cameraId);
         data->initializeCapabilities();
 
+        /*
+         * Report the capture node of the camera as its system device, instead of all the
+         * capture nodes of the ISYS that registerCamera() would set: the V4L2 adaptation
+         * layer maps a video node to the first camera that lists it, which would otherwise
+         * be this camera for the nodes of the native cameras.
+         */
+        SensorEnumerator::Source* source = mSensorEnumerator.findByDeviceNode(sensorDev);
+        if (source && source->hasPath()) data->setSystemDevice(source->captureNode());
+
         std::set<Stream*> streams;
         for (int i = 0; i < IPU7CameraData::kVideoStreamNum; i++) {
             streams.insert(&(data->mVideoStreams[i]));
@@ -1847,7 +1865,7 @@ int PipelineHandlerIPU7::registerCameras() {
         registered++;
 
         /* The HAL camera owns its sensor, and the path selected for it. */
-        if (SensorEnumerator::Source* source = mSensorEnumerator.findByDeviceNode(sensorDev))
+        if (source)
             source->claimed = true;
         else
             LOG(IPU7, Debug) << "No media graph source for " << sensorDev;

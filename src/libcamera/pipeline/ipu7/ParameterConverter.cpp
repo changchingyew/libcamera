@@ -15,7 +15,9 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <span>
 
 #include <libcamera/control_ids.h>
 #include <libcamera/controls.h>
@@ -343,8 +345,11 @@ void ParameterConverter::initializeCapabilities(int cameraId, const ControlList&
     frameDurations[0] = 33333;
     frameDurations[1] = 66666;
     frameDurations[2] = 33333;
-    controls[&controls::FrameDurationLimits] = ControlInfo(frameDurations[0], frameDurations[1],
-                                                           frameDurations[2]);
+    // The default of an array control is an array: { default, default }
+    const std::array<int64_t, 2> defaultDurations{ frameDurations[2], frameDurations[2] };
+    controls[&controls::FrameDurationLimits] =
+        ControlInfo(frameDurations[0], frameDurations[1],
+                    ControlValue(std::span<const int64_t, 2>(defaultDurations)));
 
     // controls::SensorTemperature
     // controls::draft::SensorRollingShutterSkew
