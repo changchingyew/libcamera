@@ -102,6 +102,8 @@ CameraManager *V4L2CompatManager::cameraManager()
 
 std::shared_ptr<V4L2CameraFile> V4L2CompatManager::cameraFile(int fd)
 {
+	MutexLocker locker(filesLock_);
+
 	auto file = files_.find(fd);
 	if (file == files_.end())
 		return nullptr;
@@ -180,9 +182,12 @@ int V4L2CompatManager::openat(int dirfd, const char *path, int oflag, mode_t mod
 		return efd;
 
 	V4L2CameraProxy *proxy = proxies_[ret].get();
-	files_.emplace(efd, std::make_shared<V4L2CameraFile>(dirfd, path, efd,
-							     oflag & O_NONBLOCK,
-							     proxy));
+	auto file = std::make_shared<V4L2CameraFile>(dirfd, path, efd,
+						     oflag & O_NONBLOCK, proxy);
+	{
+		MutexLocker locker(filesLock_);
+		files_.emplace(efd, std::move(file));
+	}
 
 	LOG(V4L2Compat, Debug) << "Opened " << path << " -> fd " << efd;
 	return efd;
@@ -194,6 +199,8 @@ int V4L2CompatManager::dup(int oldfd)
 	if (newfd < 0)
 		return newfd;
 
+	MutexLocker locker(filesLock_);
+
 	auto file = files_.find(oldfd);
 	if (file != files_.end())
 		files_[newfd] = file->second;
@@ -203,9 +210,23 @@ int V4L2CompatManager::dup(int oldfd)
 
 int V4L2CompatManager::close(int fd)
 {
-	auto file = files_.find(fd);
-	if (file != files_.end())
-		files_.erase(file);
+	std::shared_ptr<V4L2CameraFile> file;
+
+	{
+		MutexLocker locker(filesLock_);
+
+		auto it = files_.find(fd);
+		if (it != files_.end()) {
+			file = std::move(it->second);
+			files_.erase(it);
+		}
+	}
+
+	/*
+	 * Drop the reference outside of the lock, the V4L2CameraFile
+	 * destructor calls into the proxy.
+	 */
+	file.reset();
 
 	/* We still need to close the eventfd. */
 	return fops_.close(fd);
@@ -223,23 +244,32 @@ void *V4L2CompatManager::mmap(void *addr, size_t length, int prot, int flags,
 	if (map == MAP_FAILED)
 		return map;
 
+	MutexLocker locker(filesLock_);
 	mmaps_[map] = file;
 	return map;
 }
 
 int V4L2CompatManager::munmap(void *addr, size_t length)
 {
-	auto device = mmaps_.find(addr);
-	if (device == mmaps_.end())
+	std::shared_ptr<V4L2CameraFile> file;
+
+	{
+		MutexLocker locker(filesLock_);
+
+		auto device = mmaps_.find(addr);
+		if (device != mmaps_.end())
+			file = device->second;
+	}
+
+	if (!file)
 		return fops_.munmap(addr, length);
 
-	V4L2CameraFile *file = device->second.get();
-
-	int ret = file->proxy()->munmap(file, addr, length);
+	int ret = file->proxy()->munmap(file.get(), addr, length);
 	if (ret < 0)
 		return ret;
 
-	mmaps_.erase(device);
+	MutexLocker locker(filesLock_);
+	mmaps_.erase(addr);
 
 	return 0;
 }

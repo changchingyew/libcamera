@@ -13,6 +13,8 @@
 #include <sys/types.h>
 #include <vector>
 
+#include <libcamera/base/mutex.h>
+
 #include <libcamera/camera_manager.h>
 
 #include "v4l2_camera_proxy.h"
@@ -67,6 +69,13 @@ private:
 	std::unique_ptr<libcamera::CameraManager> cm_;
 
 	std::vector<std::unique_ptr<V4L2CameraProxy>> proxies_;
+
+	/*
+	 * Protects files_ and mmaps_. Applications (and libcamera itself, as
+	 * the library is preloaded) open, close and map video nodes from
+	 * several threads concurrently.
+	 */
+	libcamera::Mutex filesLock_;
 	std::map<int, std::shared_ptr<V4L2CameraFile>> files_;
 	std::map<void *, std::shared_ptr<V4L2CameraFile>> mmaps_;
 };
