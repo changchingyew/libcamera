@@ -895,8 +895,9 @@ int MediaPathAllocator::setupRouting(const Source &source, Sharing sharing,
  * - Setting the routing of a subdevice resets the formats of all its streams.
  *   The formats of the sources routed through the subdevices in \a rerouted
  *   are restored from the current format of each source.
- * - The capture node of each other claimed source that isn't streaming, and
- *   whose capture link is enabled, gets the format of its receiver stream.
+ * - The capture node of each other claimed source that shares subdevices with
+ *   the path of \a source, isn't streaming, and whose capture link is
+ *   enabled, gets the format of its receiver stream.
  */
 void MediaPathAllocator::prepareOtherPaths(const Source &source,
 					   const std::set<const MediaEntity *> &rerouted)
@@ -927,7 +928,19 @@ void MediaPathAllocator::prepareOtherPaths(const Source &source,
 		if (!other->claimed || isStreaming(other->captureNode()))
 			continue;
 
-		prepareCaptureNode(*other);
+		/* Only the sources that share subdevices with the path matter. */
+		bool shared = std::any_of(path.begin(), path.end(),
+					  [&](const PipelineNode &node) {
+						  return node.entity->type() ==
+								 MediaEntity::Type::V4L2Subdevice &&
+							 std::any_of(source.path.begin(),
+								     source.path.end(),
+								     [&](const PipelineNode &own) {
+									     return own.entity == node.entity;
+								     });
+					  });
+		if (shared)
+			prepareCaptureNode(*other);
 	}
 }
 
