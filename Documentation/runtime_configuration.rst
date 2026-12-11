@@ -42,6 +42,9 @@ file structure:
     pipelines_match_list:
       - ... # pipeline name
     pipelines:
+      multistream:
+        ignored_sources:
+          - ... # source entity name or leading words of it
       simple:
         supported_devices:
           - driver: # driver name, e.g. `mxc-isi`
@@ -124,6 +127,25 @@ LIBCAMERA_IPA_PROXY_PATH, ipa.proxy_paths
    Define custom full path for a proxy worker for a given executable name.
 
    Example value: ``${HOME}/.libcamera/proxy/worker:/opt/libcamera/vendor/proxy/worker``
+
+LIBCAMERA_MULTISTREAM_IGNORED_SOURCES, pipelines.multistream.ignored_sources
+   Define a list of media graph sources for the multistream pipeline handler
+   to ignore, such as the IMU of a depth camera module. A source is ignored
+   when its entity name starts with one of the whole words of an entry. No
+   camera is registered for ignored sources, and their routes and links are
+   never set. When defined in the environment, entries are separated by
+   commas.
+
+   Example value: ``D4XX ir,D4XX imu``
+
+LIBCAMERA_MULTISTREAM_SINGLE_CAMERA
+   When set to ``1``, a camera of the multistream pipeline handler only sets
+   up its own path when configured, and disables the capture links of the
+   other cameras, failing if one of them streams. Use it to run one camera at
+   a time on devices that can't carry the streams of all the sources
+   together.
+
+   Example value: ``1``
 
 LIBCAMERA_PIPELINES_MATCH_LIST, pipelines_match_list
    Define an ordered list of pipeline names to be used to match the media
