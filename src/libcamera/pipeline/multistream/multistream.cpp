@@ -9,14 +9,17 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <queue>
 #include <set>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysmacros.h>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #include <linux/media.h>
+#include <linux/v4l2-controls.h>
 
 #include <libcamera/base/log.h>
 #include <libcamera/base/utils.h>
@@ -28,16 +31,23 @@
 #include <libcamera/request.h>
 #include <libcamera/stream.h>
 
+#include <libcamera/ipa/softisp_ipa_interface.h>
+
 #include "libcamera/internal/camera.h"
 #include "libcamera/internal/camera_manager.h"
+#include "libcamera/internal/camera_sensor.h"
+#include "libcamera/internal/camera_sensor_properties.h"
+#include "libcamera/internal/delayed_controls.h"
 #include "libcamera/internal/device_enumerator.h"
 #include "libcamera/internal/formats.h"
+#include "libcamera/internal/framebuffer.h"
 #include "libcamera/internal/global_configuration.h"
 #include "libcamera/internal/media_device.h"
 #include "libcamera/internal/media_object.h"
 #include "libcamera/internal/media_path_allocator.h"
 #include "libcamera/internal/pipeline_handler.h"
 #include "libcamera/internal/request.h"
+#include "libcamera/internal/software_isp/software_isp.h"
 #include "libcamera/internal/sysfs.h"
 #include "libcamera/internal/v4l2_subdevice.h"
 #include "libcamera/internal/v4l2_videodevice.h"
@@ -46,9 +56,13 @@
  * The multistream pipeline handler supports capture devices whose sources are
  * multiplexed on shared links, such as GMSL serializers and deserializers in
  * front of a CSI-2 receiver, or a depth camera module whose depth and colour
- * sensors share a CSI-2 link. Each source that outputs YUV or RGB images is
- * registered as a camera with one stream, captured by a capture video node of
- * its own, in the formats and sizes of the source.
+ * sensors share a CSI-2 link. Each source is registered as a camera with one
+ * stream, captured by a capture video node of its own:
+ *
+ * - Sources that output YUV or RGB images are captured in their formats and
+ *   sizes, without processing.
+ * - Sources that output raw images are processed by the software ISP, which
+ *   also runs the auto exposure and white balance algorithms.
  *
  * The MediaPathAllocator gives each source a path to a free capture node and
  * distinct stream IDs on the routed subdevices, which deserializer drivers map
@@ -69,14 +83,11 @@ LOG_DEFINE_CATEGORY(MultiStream)
 namespace {
 
 constexpr unsigned int kDefaultBufferCount = 4;
+constexpr unsigned int kRawBufferCount = 4;
 
-struct MultiStreamDeviceInfo {
-	const char *driver;
-};
-
-const MultiStreamDeviceInfo supportedDevices[] = {
-	{ "intel-ipu6" },
-	{ "intel-ipu7" },
+const char *const supportedDrivers[] = {
+	"intel-ipu6",
+	"intel-ipu7",
 };
 
 bool singleCameraMode()
@@ -86,15 +97,35 @@ bool singleCameraMode()
 	return value && !strcmp(value, "1");
 }
 
+Size alignedSize(const SizeRange &range, const Size &size)
+{
+	Size aligned = size.boundedTo(range.max).expandedTo(range.min);
+	if (range.hStep > 1)
+		aligned.width -= (aligned.width - range.min.width) % range.hStep;
+	if (range.vStep > 1)
+		aligned.height -= (aligned.height - range.min.height) % range.vStep;
+
+	return aligned;
+}
+
 } /* namespace */
 
 class MultiStreamCameraData : public Camera::Private
 {
 public:
+	/* A memory format of the capture node and the bus format it captures. */
 	struct Format {
 		unsigned int mbusCode;
 		V4L2PixelFormat fourcc;
 		std::vector<SizeRange> sizes;
+	};
+
+	/* A sensor format and the outputs of the software ISP for it. */
+	struct RawConfig {
+		PixelFormat captureFormat;
+		Size sensorSize;
+		std::vector<PixelFormat> outputFormats;
+		SizeRange outputSizes;
 	};
 
 	MultiStreamCameraData(PipelineHandler *pipe, MediaPathAllocator *allocator,
@@ -102,8 +133,13 @@ public:
 
 	int init();
 	std::string id() const;
+	bool isRaw() const { return swIsp_ != nullptr; }
 
 	Size adjustSize(const Format &format, const Size &size) const;
+	const RawConfig *findRawConfig(const PixelFormat &format, const Size &size) const;
+
+	void bufferReady(FrameBuffer *buffer);
+	void cancelFrames();
 
 	MediaPathAllocator *allocator_;
 	MediaEntity *sourceEntity_;
@@ -114,21 +150,43 @@ public:
 	Stream stream_;
 	unsigned int bufferCount_;
 
+	std::unique_ptr<CameraSensor> sensor_;
+	std::unique_ptr<DelayedControls> delayedCtrls_;
+	std::unique_ptr<SoftwareIsp> swIsp_;
+	std::vector<RawConfig> rawConfigs_;
+	std::vector<std::unique_ptr<FrameBuffer>> rawBuffers_;
+
+	/* Requests waiting for a raw frame, and the requests in flight. */
+	std::queue<Request *> pendingRequests_;
+	std::map<uint32_t, Request *> frames_;
+	std::set<uint32_t> metadataDone_;
+
 private:
-	void bufferReady(FrameBuffer *buffer);
+	int initRaw();
+	void rawBufferReady(FrameBuffer *buffer);
+	void ispInputDone(FrameBuffer *buffer);
+	void ispOutputDone(FrameBuffer *buffer);
+	void ispStatsReady(uint32_t frame, uint32_t bufferId);
+	void ispMetadataReady(uint32_t frame, const ControlList &metadata);
+	void setSensorControls(const ControlList &sensorControls);
+	void tryCompleteRequest(Request *request);
 };
 
 class MultiStreamCameraConfiguration : public CameraConfiguration
 {
 public:
 	MultiStreamCameraConfiguration(MultiStreamCameraData *data)
-		: data_(data)
+		: rawConfig_(nullptr), data_(data)
 	{
 	}
 
 	Status validate() override;
 
+	const MultiStreamCameraData::RawConfig *rawConfig_;
+
 private:
+	Status validateRaw(StreamConfiguration &cfg);
+
 	MultiStreamCameraData *data_;
 };
 
@@ -159,7 +217,8 @@ private:
 
 	bool hasMultiplexedSources();
 	int setupFormats(MultiStreamCameraData *data, const MultiStreamCameraData::Format &format,
-			 const Size &size);
+			 const Size &size, uint32_t stride, V4L2DeviceFormat *captureFormat);
+	int configureRaw(MultiStreamCameraData *data, MultiStreamCameraConfiguration *config);
 	unsigned int registerCameras();
 
 	MediaPathAllocator allocator_;
@@ -202,9 +261,16 @@ int MultiStreamCameraData::init()
 			sourceFormats[format.code] = { SizeRange(format.size) };
 	}
 
-	/* The memory formats the capture node writes each bus format in. */
+	/*
+	 * The memory formats the capture node writes each bus format in, for
+	 * the bus formats of the class of images the source outputs.
+	 */
+	const bool raw = source->encoding == MediaPathAllocator::Encoding::Raw;
 	for (const auto &[code, sizes] : sourceFormats) {
-		if (sizes.empty())
+		const MediaBusFormatInfo &info = MediaBusFormatInfo::info(code);
+		const bool rawCode = info.isValid() &&
+				     info.colourEncoding == PixelFormatInfo::ColourEncodingRAW;
+		if (sizes.empty() || rawCode != raw)
 			continue;
 
 		for (const auto &[fourcc, frameSizes] : video_->formats(code)) {
@@ -223,9 +289,15 @@ int MultiStreamCameraData::init()
 		return -EINVAL;
 	}
 
-	std::string model = sourceEntity_->name();
-	model = model.substr(0, model.find(' '));
-	properties_.set(properties::Model, model);
+	if (raw) {
+		ret = initRaw();
+		if (ret < 0)
+			return ret;
+	} else {
+		std::string model = sourceEntity_->name();
+		model = model.substr(0, model.find(' '));
+		properties_.set(properties::Model, model);
+	}
 
 	/*
 	 * The camera uses one of the capture nodes of the media device. Report
@@ -236,6 +308,70 @@ int MultiStreamCameraData::init()
 	properties_.set(properties::SystemDevices,
 			{ static_cast<int64_t>(makedev(captureNode->deviceMajor(),
 						       captureNode->deviceMinor())) });
+
+	return 0;
+}
+
+/*
+ * Set up the processing of a raw source by the software ISP: the camera sensor
+ * and its delayed controls, the software ISP, and the outputs of the software
+ * ISP for each sensor format.
+ */
+int MultiStreamCameraData::initRaw()
+{
+	sensor_ = CameraSensorFactoryBase::create(sourceEntity_);
+	if (!sensor_)
+		return -ENODEV;
+
+	const CameraSensorProperties::SensorDelays &delays = sensor_->sensorDelays();
+	const std::unordered_map<uint32_t, DelayedControls::ControlParams> allParams = {
+		{ V4L2_CID_ANALOGUE_GAIN, { delays.gainDelay, false } },
+		{ V4L2_CID_EXPOSURE, { delays.exposureDelay, false } },
+		{ V4L2_CID_VBLANK, { delays.vblankDelay, true } },
+	};
+	std::unordered_map<uint32_t, DelayedControls::ControlParams> params;
+	for (const auto &[id, param] : allParams) {
+		if (sensor_->controls().find(id) != sensor_->controls().end())
+			params[id] = param;
+	}
+	delayedCtrls_ = std::make_unique<DelayedControls>(sensor_->device(), params);
+
+	swIsp_ = std::make_unique<SoftwareIsp>(pipe(), sensor_.get(), &controlInfo_);
+	if (!swIsp_->isValid()) {
+		LOG(MultiStream, Warning)
+			<< "Failed to create the software ISP for " << sourceEntity_->name();
+		swIsp_.reset();
+		return -ENODEV;
+	}
+
+	swIsp_->inputBufferReady.connect(this, &MultiStreamCameraData::ispInputDone);
+	swIsp_->outputBufferReady.connect(this, &MultiStreamCameraData::ispOutputDone);
+	swIsp_->ispStatsReady.connect(this, &MultiStreamCameraData::ispStatsReady);
+	swIsp_->metadataReady.connect(this, &MultiStreamCameraData::ispMetadataReady);
+	swIsp_->setSensorControls.connect(this, &MultiStreamCameraData::setSensorControls);
+
+	for (const auto &[pixelFormat, format] : formats_) {
+		std::vector<PixelFormat> outputFormats = swIsp_->formats(pixelFormat);
+		if (outputFormats.empty())
+			continue;
+
+		for (const Size &size : sensor_->sizes(format.mbusCode)) {
+			SizeRange outputSizes = swIsp_->sizes(pixelFormat, size);
+			if (outputSizes.max.isNull())
+				continue;
+
+			rawConfigs_.push_back({ pixelFormat, size, outputFormats, outputSizes });
+		}
+	}
+
+	if (rawConfigs_.empty()) {
+		LOG(MultiStream, Error)
+			<< "The software ISP can't process the formats of "
+			<< sourceEntity_->name();
+		return -EINVAL;
+	}
+
+	properties_ = sensor_->properties();
 
 	return 0;
 }
@@ -285,11 +421,7 @@ Size MultiStreamCameraData::adjustSize(const Format &format, const Size &size) c
 	uint64_t bestDistance = std::numeric_limits<uint64_t>::max();
 
 	for (const SizeRange &range : format.sizes) {
-		Size candidate = size.boundedTo(range.max).expandedTo(range.min);
-		if (range.hStep > 1)
-			candidate.width -= (candidate.width - range.min.width) % range.hStep;
-		if (range.vStep > 1)
-			candidate.height -= (candidate.height - range.min.height) % range.vStep;
+		Size candidate = alignedSize(range, size);
 
 		uint64_t distance =
 			std::abs(static_cast<int64_t>(candidate.width) - size.width) +
@@ -305,8 +437,42 @@ Size MultiStreamCameraData::adjustSize(const Format &format, const Size &size) c
 	return best;
 }
 
+/*
+ * Pick the sensor format with the smallest sensor size whose software ISP
+ * output covers the requested size, or else the one with the largest output.
+ */
+const MultiStreamCameraData::RawConfig *
+MultiStreamCameraData::findRawConfig(const PixelFormat &format, const Size &size) const
+{
+	const RawConfig *best = nullptr;
+	const RawConfig *largest = nullptr;
+
+	for (const RawConfig &config : rawConfigs_) {
+		if (std::find(config.outputFormats.begin(), config.outputFormats.end(),
+			      format) == config.outputFormats.end())
+			continue;
+
+		if (!largest || config.outputSizes.max > largest->outputSizes.max)
+			largest = &config;
+
+		if (config.outputSizes.max.width < size.width ||
+		    config.outputSizes.max.height < size.height)
+			continue;
+
+		if (!best || config.sensorSize < best->sensorSize)
+			best = &config;
+	}
+
+	return best ? best : largest;
+}
+
 void MultiStreamCameraData::bufferReady(FrameBuffer *buffer)
 {
+	if (isRaw()) {
+		rawBufferReady(buffer);
+		return;
+	}
+
 	Request *request = buffer->request();
 
 	request->_d()->metadata().set(controls::SensorTimestamp,
@@ -314,6 +480,111 @@ void MultiStreamCameraData::bufferReady(FrameBuffer *buffer)
 
 	pipe()->completeBuffer(request, buffer);
 	pipe()->completeRequest(request);
+}
+
+/*
+ * Hand a captured raw frame to the software ISP with the output buffer of the
+ * oldest pending request. Raw buffers are internal and free-wheeling: they are
+ * requeued for capture when no request waits for a frame, or once the
+ * software ISP is done with them.
+ */
+void MultiStreamCameraData::rawBufferReady(FrameBuffer *buffer)
+{
+	if (buffer->metadata().status != FrameMetadata::FrameSuccess) {
+		if (buffer->metadata().status == FrameMetadata::FrameCancelled)
+			return;
+
+		video_->queueBuffer(buffer);
+
+		if (pendingRequests_.empty())
+			return;
+
+		Request *request = pendingRequests_.front();
+		pendingRequests_.pop();
+		frames_.erase(request->sequence());
+		metadataDone_.erase(request->sequence());
+		pipe()->cancelRequest(request);
+		return;
+	}
+
+	if (pendingRequests_.empty()) {
+		video_->queueBuffer(buffer);
+		return;
+	}
+
+	Request *request = pendingRequests_.front();
+	pendingRequests_.pop();
+
+	request->_d()->metadata().set(controls::SensorTimestamp,
+				      static_cast<int64_t>(buffer->metadata().timestamp));
+
+	FrameBuffer *output = request->findBuffer(&stream_);
+	swIsp_->queueBuffers(request->sequence(), buffer, { { &stream_, output } });
+}
+
+void MultiStreamCameraData::ispInputDone(FrameBuffer *buffer)
+{
+	if (buffer->metadata().status != FrameMetadata::FrameCancelled)
+		video_->queueBuffer(buffer);
+}
+
+void MultiStreamCameraData::ispOutputDone(FrameBuffer *buffer)
+{
+	Request *request = buffer->request();
+	if (pipe()->completeBuffer(request, buffer))
+		tryCompleteRequest(request);
+}
+
+void MultiStreamCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+{
+	swIsp_->processStats(frame, bufferId, delayedCtrls_->get(frame));
+}
+
+void MultiStreamCameraData::ispMetadataReady(uint32_t frame, const ControlList &metadata)
+{
+	auto it = frames_.find(frame);
+	if (it == frames_.end())
+		return;
+
+	it->second->_d()->metadata().merge(metadata);
+	metadataDone_.insert(frame);
+	tryCompleteRequest(it->second);
+}
+
+/*
+ * \todo Apply the controls at frame start through the delayed controls when the
+ * capture path can signal it, to apply them to the right frame.
+ */
+void MultiStreamCameraData::setSensorControls(const ControlList &sensorControls)
+{
+	delayedCtrls_->push(sensorControls);
+
+	ControlList ctrls(sensorControls);
+	sensor_->setControls(&ctrls);
+}
+
+void MultiStreamCameraData::tryCompleteRequest(Request *request)
+{
+	const uint32_t frame = request->sequence();
+
+	if (request->hasPendingBuffers() || !metadataDone_.count(frame))
+		return;
+
+	frames_.erase(frame);
+	metadataDone_.erase(frame);
+	pipe()->completeRequest(request);
+}
+
+/* Cancel the requests that are still queued, oldest first. */
+void MultiStreamCameraData::cancelFrames()
+{
+	pendingRequests_ = {};
+	metadataDone_.clear();
+
+	std::map<uint32_t, Request *> frames;
+	frames.swap(frames_);
+	for (const auto &[frame, request] : frames)
+		pipe()->cancelRequest(request);
 }
 
 CameraConfiguration::Status MultiStreamCameraConfiguration::validate()
@@ -329,6 +600,14 @@ CameraConfiguration::Status MultiStreamCameraConfiguration::validate()
 	}
 
 	StreamConfiguration &cfg = config_[0];
+
+	if (!cfg.bufferCount)
+		cfg.bufferCount = kDefaultBufferCount;
+
+	if (data_->isRaw()) {
+		Status rawStatus = validateRaw(cfg);
+		return rawStatus == Valid ? status : rawStatus;
+	}
 
 	auto it = data_->formats_.find(cfg.pixelFormat);
 	if (it == data_->formats_.end()) {
@@ -347,9 +626,6 @@ CameraConfiguration::Status MultiStreamCameraConfiguration::validate()
 		status = Adjusted;
 	}
 
-	if (!cfg.bufferCount)
-		cfg.bufferCount = kDefaultBufferCount;
-
 	V4L2DeviceFormat format;
 	format.fourcc = it->second.fourcc;
 	format.size = cfg.size;
@@ -362,6 +638,39 @@ CameraConfiguration::Status MultiStreamCameraConfiguration::validate()
 
 	cfg.stride = format.planes[0].bpl;
 	cfg.frameSize = format.planes[0].size;
+	cfg.setStream(&data_->stream_);
+
+	return status;
+}
+
+CameraConfiguration::Status
+MultiStreamCameraConfiguration::validateRaw(StreamConfiguration &cfg)
+{
+	Status status = Valid;
+
+	rawConfig_ = data_->findRawConfig(cfg.pixelFormat, cfg.size);
+	if (!rawConfig_) {
+		const PixelFormat format = data_->rawConfigs_.front().outputFormats.front();
+		LOG(MultiStream, Debug)
+			<< "Adjusting format " << cfg.pixelFormat << " to " << format;
+		cfg.pixelFormat = format;
+		rawConfig_ = data_->findRawConfig(cfg.pixelFormat, cfg.size);
+		status = Adjusted;
+	}
+
+	Size size = alignedSize(rawConfig_->outputSizes, cfg.size);
+	if (size != cfg.size) {
+		LOG(MultiStream, Debug)
+			<< "Adjusting size " << cfg.size << " to " << size;
+		cfg.size = size;
+		status = Adjusted;
+	}
+
+	std::tie(cfg.stride, cfg.frameSize) =
+		data_->swIsp_->strideAndFrameSize(cfg.pixelFormat, cfg.size);
+	if (!cfg.stride)
+		return Invalid;
+
 	cfg.setStream(&data_->stream_);
 
 	return status;
@@ -388,20 +697,52 @@ PipelineHandlerMultiStream::generateConfiguration(Camera *camera,
 	}
 
 	std::map<PixelFormat, std::vector<SizeRange>> streamFormats;
-	for (const auto &[pixelFormat, format] : data->formats_)
-		streamFormats[pixelFormat] = format.sizes;
+	Size defaultSize;
+
+	if (data->isRaw()) {
+		for (const auto &rawConfig : data->rawConfigs_) {
+			for (const PixelFormat &format : rawConfig.outputFormats)
+				streamFormats[format].push_back(rawConfig.outputSizes);
+		}
+
+		/*
+		 * Each sensor size gives a range of output sizes. Merge the
+		 * overlapping ranges, as a format needs a single range to be
+		 * unambiguous.
+		 */
+		for (auto &[format, sizes] : streamFormats) {
+			std::sort(sizes.begin(), sizes.end(),
+				  [](const SizeRange &a, const SizeRange &b) {
+					  return a.min < b.min;
+				  });
+
+			std::vector<SizeRange> merged;
+			for (const SizeRange &range : sizes) {
+				if (!merged.empty() &&
+				    merged.back().max.width >= range.min.width &&
+				    merged.back().max.height >= range.min.height) {
+					merged.back().max = merged.back().max.expandedTo(range.max);
+					continue;
+				}
+				merged.push_back(range);
+			}
+			sizes = std::move(merged);
+		}
+	} else {
+		for (const auto &[pixelFormat, format] : data->formats_)
+			streamFormats[pixelFormat] = format.sizes;
+	}
+
+	/* Default to the largest size, sizes aren't necessarily in increasing order. */
+	for (const SizeRange &range : streamFormats.begin()->second) {
+		if (range.max.width * range.max.height >
+		    defaultSize.width * defaultSize.height)
+			defaultSize = range.max;
+	}
 
 	StreamConfiguration cfg{ StreamFormats{ streamFormats } };
-	const auto &[pixelFormat, format] = *data->formats_.begin();
-	cfg.pixelFormat = pixelFormat;
-
-	/* Drivers don't necessarily list their sizes in increasing order. */
-	auto largest = std::max_element(format.sizes.begin(), format.sizes.end(),
-					[](const SizeRange &a, const SizeRange &b) {
-						return a.max.width * a.max.height <
-						       b.max.width * b.max.height;
-					});
-	cfg.size = largest->max;
+	cfg.pixelFormat = streamFormats.begin()->first;
+	cfg.size = defaultSize;
 	cfg.bufferCount = kDefaultBufferCount;
 	config->addConfiguration(cfg);
 
@@ -414,7 +755,8 @@ PipelineHandlerMultiStream::generateConfiguration(Camera *camera,
 /* Set the format along the path, and then on the capture node. */
 int PipelineHandlerMultiStream::setupFormats(MultiStreamCameraData *data,
 					     const MultiStreamCameraData::Format &format,
-					     const Size &size)
+					     const Size &size, uint32_t stride,
+					     V4L2DeviceFormat *captureFormat)
 {
 	V4L2SubdeviceFormat fmt{};
 	fmt.code = format.mbusCode;
@@ -424,35 +766,65 @@ int PipelineHandlerMultiStream::setupFormats(MultiStreamCameraData *data,
 	if (ret < 0)
 		return ret;
 
-	V4L2DeviceFormat captureFormat;
-	captureFormat.fourcc = format.fourcc;
-	captureFormat.size = fmt.size;
-	ret = data->video_->setFormat(&captureFormat);
+	captureFormat->fourcc = format.fourcc;
+	captureFormat->size = fmt.size;
+	captureFormat->planes[0].bpl = stride;
+	ret = data->video_->setFormat(captureFormat);
 	if (ret < 0)
 		return ret;
 
-	if (captureFormat.fourcc != format.fourcc || captureFormat.size != fmt.size) {
+	if (captureFormat->fourcc != format.fourcc || captureFormat->size != fmt.size) {
 		LOG(MultiStream, Error)
 			<< "The capture node doesn't accept " << format.fourcc
-			<< "/" << fmt.size << ", got " << captureFormat;
+			<< "/" << fmt.size << ", got " << *captureFormat;
 		return -EINVAL;
 	}
 
 	LOG(MultiStream, Debug)
 		<< "Configured " << MediaPathAllocator::toString(data->path_)
-		<< " with " << fmt << ", capture " << captureFormat;
+		<< " with " << fmt << ", capture " << *captureFormat;
 
 	return 0;
 }
 
-int PipelineHandlerMultiStream::configure(Camera *camera, CameraConfiguration *config)
+/* Configure the sensor format and capture node, and the software ISP. */
+int PipelineHandlerMultiStream::configureRaw(MultiStreamCameraData *data,
+					     MultiStreamCameraConfiguration *config)
 {
+	const MultiStreamCameraData::RawConfig *rawConfig = config->rawConfig_;
+	const MultiStreamCameraData::Format &format =
+		data->formats_.at(rawConfig->captureFormat);
+
+	uint32_t stride = data->swIsp_->preferredInputStride(rawConfig->captureFormat,
+							     rawConfig->sensorSize);
+	V4L2DeviceFormat captureFormat;
+	int ret = setupFormats(data, format, rawConfig->sensorSize, stride, &captureFormat);
+	if (ret < 0)
+		return ret;
+
+	StreamConfiguration inputCfg;
+	inputCfg.pixelFormat = rawConfig->captureFormat;
+	inputCfg.size = captureFormat.size;
+	inputCfg.stride = captureFormat.planes[0].bpl;
+	inputCfg.bufferCount = kRawBufferCount;
+
+	ipa::softisp::IPAConfigInfo configInfo;
+	configInfo.sensorControls = data->sensor_->controls();
+
+	std::vector<std::reference_wrapper<const StreamConfiguration>> outputCfgs{
+		config->at(0)
+	};
+
+	return data->swIsp_->configure(inputCfg, outputCfgs, configInfo,
+				       &data->controlInfo_);
+}
+
+int PipelineHandlerMultiStream::configure(Camera *camera, CameraConfiguration *c)
+{
+	MultiStreamCameraConfiguration *config =
+		static_cast<MultiStreamCameraConfiguration *>(c);
 	MultiStreamCameraData *data = cameraData(camera);
 	StreamConfiguration &cfg = config->at(0);
-
-	auto it = data->formats_.find(cfg.pixelFormat);
-	if (it == data->formats_.end())
-		return -EINVAL;
 
 	const MediaPathAllocator::Sharing sharing = singleCameraMode()
 							    ? MediaPathAllocator::Sharing::Exclusive
@@ -468,7 +840,16 @@ int PipelineHandlerMultiStream::configure(Camera *camera, CameraConfiguration *c
 	if (ret < 0)
 		return ret;
 
-	ret = setupFormats(data, it->second, cfg.size);
+	if (data->isRaw()) {
+		ret = configureRaw(data, config);
+	} else {
+		auto it = data->formats_.find(cfg.pixelFormat);
+		if (it == data->formats_.end())
+			return -EINVAL;
+
+		V4L2DeviceFormat captureFormat;
+		ret = setupFormats(data, it->second, cfg.size, 0, &captureFormat);
+	}
 	if (ret < 0)
 		return ret;
 
@@ -488,25 +869,50 @@ int PipelineHandlerMultiStream::exportFrameBuffers(Camera *camera, Stream *strea
 						   std::vector<std::unique_ptr<FrameBuffer>> *buffers)
 {
 	MultiStreamCameraData *data = cameraData(camera);
+	unsigned int count = stream->configuration().bufferCount;
 
-	return data->video_->exportBuffers(stream->configuration().bufferCount, buffers);
+	if (data->isRaw())
+		return data->swIsp_->exportBuffers(stream, count, buffers);
+
+	return data->video_->exportBuffers(count, buffers);
 }
 
 int PipelineHandlerMultiStream::start(Camera *camera,
 				      [[maybe_unused]] const ControlList *controls)
 {
 	MultiStreamCameraData *data = cameraData(camera);
+	int ret;
 
-	int ret = data->video_->importBuffers(data->bufferCount_);
+	if (data->isRaw())
+		ret = data->video_->allocateBuffers(kRawBufferCount, &data->rawBuffers_);
+	else
+		ret = data->video_->importBuffers(data->bufferCount_);
 	if (ret < 0)
 		return ret;
+
+	if (data->isRaw())
+		data->delayedCtrls_->reset();
 
 	ret = data->video_->streamOn();
 	if (ret < 0) {
 		LOG(MultiStream, Error)
 			<< "Failed to start " << data->video_->deviceNode();
 		data->video_->releaseBuffers();
+		data->rawBuffers_.clear();
 		return ret;
+	}
+
+	if (data->isRaw()) {
+		ret = data->swIsp_->start();
+		if (ret < 0) {
+			data->video_->streamOff();
+			data->video_->releaseBuffers();
+			data->rawBuffers_.clear();
+			return ret;
+		}
+
+		for (std::unique_ptr<FrameBuffer> &buffer : data->rawBuffers_)
+			data->video_->queueBuffer(buffer.get());
 	}
 
 	allocator_.setStreaming(data->path_, true);
@@ -518,9 +924,17 @@ void PipelineHandlerMultiStream::stopDevice(Camera *camera)
 {
 	MultiStreamCameraData *data = cameraData(camera);
 
+	if (data->isRaw())
+		data->swIsp_->stop();
+
 	data->video_->streamOff();
 	data->video_->releaseBuffers();
 	allocator_.setStreaming(data->path_, false);
+
+	if (data->isRaw()) {
+		data->rawBuffers_.clear();
+		data->cancelFrames();
+	}
 }
 
 int PipelineHandlerMultiStream::queueRequestDevice(Camera *camera, Request *request)
@@ -533,7 +947,15 @@ int PipelineHandlerMultiStream::queueRequestDevice(Camera *camera, Request *requ
 		return -ENOENT;
 	}
 
-	return data->video_->queueBuffer(buffer);
+	if (!data->isRaw())
+		return data->video_->queueBuffer(buffer);
+
+	/* The output buffer is handed to the software ISP with a raw frame. */
+	data->frames_[request->sequence()] = request;
+	data->pendingRequests_.push(request);
+	data->swIsp_->queueRequest(request->sequence(), request->controls());
+
+	return 0;
 }
 
 /*
@@ -568,12 +990,9 @@ unsigned int PipelineHandlerMultiStream::registerCameras()
 	for (const auto &source : allocator_.sources()) {
 		const std::string &name = source->entity->name();
 
-		if (source->encoding != MediaPathAllocator::Encoding::Yuv &&
-		    source->encoding != MediaPathAllocator::Encoding::Rgb) {
+		if (source->encoding == MediaPathAllocator::Encoding::Unknown) {
 			LOG(MultiStream, Info)
-				<< "Not registering "
-				<< MediaPathAllocator::encodingName(source->encoding)
-				<< " source '" << name << "'";
+				<< "Not registering '" << name << "': no image format";
 			continue;
 		}
 
@@ -596,6 +1015,7 @@ unsigned int PipelineHandlerMultiStream::registerCameras()
 		source->claimed = true;
 
 		const std::string id = data->id();
+		const bool raw = data->isRaw();
 		std::set<Stream *> streams{ &data->stream_ };
 		const std::string captureNode = source->captureNode()->name();
 		std::shared_ptr<Camera> camera =
@@ -603,8 +1023,9 @@ unsigned int PipelineHandlerMultiStream::registerCameras()
 		registerCamera(std::move(camera));
 
 		LOG(MultiStream, Info)
-			<< "Registered camera \"" << id << "\" for '" << name
-			<< "' on " << captureNode;
+			<< "Registered " << (raw ? "software ISP" : "direct capture")
+			<< " camera \"" << id << "\" for '" << name << "' on "
+			<< captureNode;
 		registered++;
 	}
 
@@ -618,8 +1039,8 @@ bool PipelineHandlerMultiStream::match(DeviceEnumerator *enumerator)
 		configuration.listOption({ "pipelines", "multistream", "ignored_sources" })
 			.value_or(std::vector<std::string>{});
 
-	for (const MultiStreamDeviceInfo &info : supportedDevices) {
-		DeviceMatch dm(info.driver);
+	for (const char *driver : supportedDrivers) {
+		DeviceMatch dm(driver);
 		std::shared_ptr<MediaDevice> media = acquireMediaDevice(enumerator, dm);
 		if (!media)
 			continue;
