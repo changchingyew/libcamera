@@ -35,6 +35,7 @@ libcamera_internal_headers = files([
     'matrix.h',
     'media_device.h',
     'media_graph_walker.h',
+    'media_path_allocator.h',
     'media_object.h',
     'media_pipeline.h',
     'pipeline_handler.h',

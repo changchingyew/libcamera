@@ -9,6 +9,7 @@ media_device_tests = [
     {'name': 'media_device_print_test', 'sources': ['media_device_print_test.cpp']},
     {'name': 'media_device_link_test', 'sources': ['media_device_link_test.cpp']},
     {'name': 'media_graph_walker_test', 'sources': ['media_graph_walker_test.cpp']},
+    {'name': 'media_path_allocator_test', 'sources': ['media_path_allocator_test.cpp']},
 ]
 
 lib_mdev_test = static_library('lib_mdev_test', lib_mdev_test_sources,

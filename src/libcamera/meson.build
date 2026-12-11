@@ -45,6 +45,7 @@ libcamera_internal_sources = files([
     'matrix.cpp',
     'media_device.cpp',
     'media_graph_walker.cpp',
+    'media_path_allocator.cpp',
     'media_object.cpp',
     'media_pipeline.cpp',
     'pipeline_handler.cpp',
