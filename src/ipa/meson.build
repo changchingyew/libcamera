@@ -27,7 +27,7 @@ ipa_sign = files('ipa-sign.sh')
 # Mapping from pipeline handler name to the IPAs it uses
 supported_ipas = {
     'ipu3':        ['ipu3'],
-    'ipu7':        ['softisp'],
+    'ipu7':        ['ipu7', 'softisp'],
     'mali-c55':    ['mali-c55'],
     'multistream': ['softisp'],
     'rcar-gen4':   ['rppx1'],
