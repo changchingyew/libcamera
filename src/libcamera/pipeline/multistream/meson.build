@@ -2,4 +2,5 @@
 
 libcamera_internal_sources += files([
     'multistream.cpp',
+    'multistream_camera.cpp',
 ])
