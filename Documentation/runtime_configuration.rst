@@ -42,6 +42,9 @@ file structure:
     pipelines_match_list:
       - ... # pipeline name
     pipelines:
+      ipu7:
+        ignored_sources:
+          - ... # source entity name or leading words of it
       multistream:
         ignored_sources:
           - ... # source entity name or leading words of it
@@ -127,6 +130,13 @@ LIBCAMERA_IPA_PROXY_PATH, ipa.proxy_paths
    Define custom full path for a proxy worker for a given executable name.
 
    Example value: ``${HOME}/.libcamera/proxy/worker:/opt/libcamera/vendor/proxy/worker``
+
+LIBCAMERA_IPU7_IGNORED_SOURCES, pipelines.ipu7.ignored_sources
+   Define a list of media graph sources for the ipu7 pipeline handler to
+   ignore, as LIBCAMERA_MULTISTREAM_IGNORED_SOURCES does for the multistream
+   pipeline handler.
+
+   Example value: ``D4XX ir,D4XX imu``
 
 LIBCAMERA_MULTISTREAM_IGNORED_SOURCES, pipelines.multistream.ignored_sources
    Define a list of media graph sources for the multistream pipeline handler

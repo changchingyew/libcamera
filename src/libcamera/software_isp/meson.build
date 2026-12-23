@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: CC0-1.0
 
-softisp_enabled = pipelines.contains('simple') or pipelines.contains('multistream')
+softisp_enabled = pipelines.contains('simple') or pipelines.contains('multistream') or \
+                  pipelines.contains('ipu7')
 summary({'SoftISP support' : softisp_enabled},
         bool_yn : true,
         section : 'Configuration')
